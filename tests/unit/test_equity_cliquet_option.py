@@ -93,6 +93,79 @@ def test_cliquet_theta_on_reset_date():
     expected = option.theta(start, 100.0, curve, dividend, model, current_reset_price=100.0)
     assert theta == pytest.approx(expected)
 
+
+def _cliquet_paid_at_maturity(start_dt=Date(15, 1, 2024), **kwargs):
+    return EquityCliquetOption(
+        start_dt,
+        Date(15, 1, 2025),
+        kwargs.pop("opt_type", OptionTypes.EUROPEAN_CALL),
+        FrequencyTypes.QUARTERLY,
+        payoff_type=kwargs.pop("payoff_type", CliquetTypes.RETURN),
+        payoff_timing_type=PaymentTimingTypes.MATURITY,
+        notional=1000.0,
+        **kwargs,
+    )
+
+
+def test_cliquet_paid_at_maturity_includes_fixed_payoffs():
+    """The payoffs of completed periods are owed until the final expiry date."""
+    reset_dt = Date(15, 4, 2024)
+    curve = FlatDiscountCurve(reset_dt, 0.05)
+    dividend = FlatDiscountCurve(reset_dt, 0.02)
+    model = BlackScholes(0.25)
+    option = _cliquet_paid_at_maturity()
+
+    value = option.value(reset_dt, 110.0, curve, dividend, model, fixed_payoff=0.10)
+
+    # A cliquet that starts on the reset date has the same remaining periods
+    remaining = _cliquet_paid_at_maturity(reset_dt).value(reset_dt, 110.0, curve, dividend, model)
+    owed = 1000.0 * 0.10 * np.exp(-0.05 * (Date(15, 1, 2025) - reset_dt) / 365.0)
+    assert value == pytest.approx(remaining + owed)
+
+    with pytest.raises(FinError, match="Fixed payoff of the completed periods is required"):
+        option.value(reset_dt, 110.0, curve, dividend, model)
+
+    # Nothing is owed before the first reset or once the note has been paid
+    for value_dt in (Date(15, 1, 2024), Date(15, 1, 2025)):
+        curve = FlatDiscountCurve(value_dt, 0.05)
+        option.value(value_dt, 110.0, curve, curve, model)
+
+
+@pytest.mark.parametrize("value_dt, fixed", [(Date(14, 4, 2024), None), (Date(14, 7, 2024), 0.03)])
+@pytest.mark.parametrize(
+    "terms, payoff",
+    [
+        ({}, 0.10),
+        ({"local_cap": 0.04}, 0.04),
+        ({"payoff_type": CliquetTypes.PRICE}, 10.0),
+        ({"opt_type": OptionTypes.EUROPEAN_PUT}, 0.0),
+        ({"opt_type": OptionTypes.EUROPEAN_PUT, "local_floor": -0.02}, -0.02),
+    ],
+)
+def test_cliquet_theta_when_a_period_ends_the_next_day(value_dt, fixed, terms, payoff):
+    """The payoff of the period that ends is fixed the next day, not lost."""
+    model = BlackScholes(0.25)
+    option = _cliquet_paid_at_maturity(**terms)
+
+    def value(dt, **kwargs):
+        curve = FlatDiscountCurve(dt, 0.05)
+        return option.value(dt, 110.0, curve, FlatDiscountCurve(dt, 0.02), model, **kwargs)
+
+    today = value(value_dt, current_reset_price=100.0, fixed_payoff=fixed)
+    tomorrow = value(value_dt.add_days(1), fixed_payoff=(fixed or 0.0) + payoff)
+
+    theta = option.theta(
+        value_dt,
+        110.0,
+        FlatDiscountCurve(value_dt, 0.05),
+        FlatDiscountCurve(value_dt, 0.02),
+        model,
+        current_reset_price=100.0,
+        fixed_payoff=fixed,
+    )
+    assert theta == pytest.approx((tomorrow - today) * 365.0)
+
+
 ########################################################################################
 
 
