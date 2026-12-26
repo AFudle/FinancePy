@@ -722,15 +722,16 @@ class CDS:
         t_eff = (eff_dt - value_dt) / G_DAYS_IN_YEAR
         t_mat = (self.maturity_dt - value_dt) / G_DAYS_IN_YEAR
 
-        libor_curve = issuer_curve.libor_curve
+        # The kernels use flat forward rates and time in days / G_DAYS_IN_YEAR
+        df_times, df_values = issuer_curve.libor_curve.tree_dfs(max(t_mat, 0.0))
 
         if cds_model == CDSModelTypes.OKANE_TURNBULL:
 
             v = prot_leg_pv_ot_numba(
                 t_eff,
                 t_mat,
-                libor_curve._times,
-                libor_curve._dfs,
+                df_times,
+                df_values,
                 issuer_curve._times,
                 issuer_curve._qs,
                 recovery_rate,
@@ -741,8 +742,8 @@ class CDS:
             v = prot_leg_pv_isda_numba(
                 t_eff,
                 t_mat,
-                libor_curve._times,
-                libor_curve._dfs,
+                df_times,
+                df_values,
                 issuer_curve._times,
                 issuer_curve._qs,
                 recovery_rate,
@@ -838,6 +839,10 @@ class CDS:
             level=3,
         )
 
+        # The kernels use flat forward rates and time in days / G_DAYS_IN_YEAR
+        t_max = max(payment_times[-1], accrual_end_times[-1])
+        df_times, df_values = libor_curve.tree_dfs(t_max)
+
         # Calculate the risky PV01 using the selected model.
 
         if cds_model == CDSModelTypes.OKANE_TURNBULL:
@@ -847,8 +852,8 @@ class CDS:
                 accrual_factor_pcd_to_now,
                 payment_times,
                 year_fracs,
-                libor_curve._times,
-                libor_curve._dfs,
+                df_times,
+                df_values,
                 issuer_curve._times,
                 issuer_curve._qs,
                 accrual_start_times,
@@ -864,8 +869,8 @@ class CDS:
                 accrual_factor_pcd_to_now,
                 payment_times,
                 year_fracs,
-                libor_curve._times,
-                libor_curve._dfs,
+                df_times,
+                df_values,
                 issuer_curve._times,
                 issuer_curve._qs,
                 accrual_start_times,
