@@ -17,6 +17,7 @@ from .interpolator import InterpTypes, Interpolator
 from ...utils.error import FinError
 from ...market.curves.discount_curve import DiscountCurve
 from ...utils.helpers import label_to_string
+from ...utils.plot_style import percent_label
 
 FAST = True
 
@@ -401,7 +402,7 @@ class BondBootstrapDiscountCurve(DiscountCurve):
         plt.figure()
         plt.title(title)
         plt.xlabel("Time to Maturity (years)")
-        plt.ylabel("Zero Rate (%)")
+        plt.ylabel(percent_label("Zero Rate (%)"))
 
         tmax = np.max(self._t_mats)
         t = np.linspace(1.0e-6, float(tmax), 100)
@@ -419,7 +420,7 @@ class BondBootstrapDiscountCurve(DiscountCurve):
         plt.figure()
         plt.title(title)
         plt.xlabel("Time to Maturity (years)")
-        plt.ylabel("Forward Rate (%)")
+        plt.ylabel(percent_label("Forward Rate (%)"))
 
         tmax = np.max(self._t_mats)
         t = np.linspace(1.0e-6, float(tmax), 100)

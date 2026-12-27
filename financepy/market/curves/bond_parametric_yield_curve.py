@@ -17,6 +17,7 @@ from ...utils.day_count import DayCountTypes
 from ...utils.math import scale
 from ...utils.helpers import label_to_string
 from ...utils.helpers import times_from_dates
+from ...utils.plot_style import percent_label
 
 from .curve_fits import CurveFitTypes
 from .curve_fits import CurveFitCubicPolynomial
@@ -322,7 +323,7 @@ class BondParametricYieldCurve:
 
         plt.xlabel("Time to Maturity (years)")
 
-        plt.ylabel("Yield (%)")
+        plt.ylabel(percent_label("Yield (%)"))
 
         plt.plot(
             times,
