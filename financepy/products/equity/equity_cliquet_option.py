@@ -120,7 +120,9 @@ class EquityCliquetOption(EquityOption):
 
         With payment at maturity the payoffs of the completed periods are still
         owed. Once a period has ended, their sum per unit of notional, after any
-        local floor and cap, must be passed as fixed_payoff."""
+        local floor and cap, must be passed as fixed_payoff. All payments due on
+        the final expiry date are taken as made on that date, so the value on it
+        is zero."""
 
         if isinstance(value_dt, Date) is False:
             raise FinError("Valuation date is not a Date")
@@ -154,7 +156,10 @@ class EquityCliquetOption(EquityOption):
         else:
             raise FinError("Unknown Model Type")
 
-        df_final = discount_curve.df(self.final_expiry_dt)
+        # The curves may start before the valuation date
+        df_value = discount_curve.df(value_dt)
+        dq_value = dividend_curve.df(value_dt)
+        df_final = discount_curve.df(self.final_expiry_dt) / df_value
 
         # The stock price relative to the strike of the first period valued.
         # It is 1 unless value_dt falls after the reset date of that period.
@@ -185,9 +190,9 @@ class EquityCliquetOption(EquityOption):
 
                 t_vol = option_years(dt_prev, dt)
 
-                df_start = discount_curve.df(dt_prev)
-                df_end = discount_curve.df(dt)
-                dq_start = dividend_curve.df(dt_prev)
+                df_start = discount_curve.df(dt_prev) / df_value
+                df_end = discount_curve.df(dt) / df_value
+                dq_start = dividend_curve.df(dt_prev) / dq_value
 
                 fwd_r = discount_curve.fwd_zero_rate_cc(dt_prev, dt)
                 fwd_q = dividend_curve.fwd_zero_rate_cc(dt_prev, dt)
@@ -341,7 +346,8 @@ class EquityCliquetOption(EquityOption):
 
         # The payoff belongs in tomorrow's value only, so take it out of today's
         if has_fixed:
-            theta += self.notional * payoff * discount_curve.df(self.final_expiry_dt) * G_DAYS_IN_YEAR
+            df_final = discount_curve.df(self.final_expiry_dt) / discount_curve.df(value_dt)
+            theta += self.notional * payoff * df_final * G_DAYS_IN_YEAR
 
         return theta
 
@@ -456,9 +462,8 @@ class EquityCliquetOption(EquityOption):
         total_plus = np.zeros(num_half_paths)
         total_minus = np.zeros(num_half_paths)
 
-        df_final = discount_curve.df(
-            self.final_expiry_dt
-        )
+        df_value = discount_curve.df(value_dt)
+        df_final = discount_curve.df(self.final_expiry_dt) / df_value
 
         dt_prev = value_dt
 
@@ -591,7 +596,7 @@ class EquityCliquetOption(EquityOption):
                 == PaymentTimingTypes.PERIODIC
             ):
 
-                df_pay = discount_curve.df(dt)
+                df_pay = discount_curve.df(dt) / df_value
                 pv_plus += df_pay * payoff_plus
                 pv_minus += df_pay * payoff_minus
 

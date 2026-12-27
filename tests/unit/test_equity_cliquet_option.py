@@ -125,10 +125,91 @@ def test_cliquet_paid_at_maturity_includes_fixed_payoffs():
     with pytest.raises(FinError, match="Fixed payoff of the completed periods is required"):
         option.value(reset_dt, 110.0, curve, dividend, model)
 
-    # Nothing is owed before the first reset or once the note has been paid
-    for value_dt in (Date(15, 1, 2024), Date(15, 1, 2025)):
-        curve = FlatDiscountCurve(value_dt, 0.05)
-        option.value(value_dt, 110.0, curve, curve, model)
+    # Nothing is fixed before the first reset
+    curve = FlatDiscountCurve(Date(15, 1, 2024), 0.05)
+    option.value(Date(15, 1, 2024), 110.0, curve, curve, model)
+
+
+@pytest.mark.parametrize("timing", list(PaymentTimingTypes))
+def test_cliquet_is_worth_nothing_on_the_final_expiry_date(timing):
+    """What is due on that date counts as paid, so theta the day before is the
+    loss of the whole value."""
+    expiry_dt = Date(15, 1, 2025)
+    eve_dt = Date(14, 1, 2025)
+    model = BlackScholes(0.25)
+    option = EquityCliquetOption(
+        Date(15, 1, 2024),
+        expiry_dt,
+        OptionTypes.EUROPEAN_CALL,
+        FrequencyTypes.QUARTERLY,
+        payoff_type=CliquetTypes.RETURN,
+        payoff_timing_type=timing,
+        notional=1000.0,
+    )
+    kwargs = {"current_reset_price": 100.0, "fixed_payoff": 0.03}
+
+    curve = FlatDiscountCurve(expiry_dt, 0.05)
+    assert option.value(expiry_dt, 110.0, curve, curve, model, **kwargs) == 0.0
+
+    curve = FlatDiscountCurve(eve_dt, 0.05)
+    today = option.value(eve_dt, 110.0, curve, curve, model, **kwargs)
+    fixed = 0.03 if timing == PaymentTimingTypes.MATURITY else 0.0
+    assert today == pytest.approx(1000.0 * (0.10 + fixed), abs=0.05)
+    assert option.theta(eve_dt, 110.0, curve, curve, model, **kwargs) == pytest.approx(-today * 365.0)
+
+
+@pytest.mark.parametrize("payoff_type", list(CliquetTypes))
+def test_cliquet_paid_periodically_has_no_fixed_payoffs(payoff_type):
+    """Completed periods have been paid, so only the remaining ones count."""
+    reset_dt = Date(15, 7, 2024)
+    curve = FlatDiscountCurve(reset_dt, 0.05)
+    dividend = FlatDiscountCurve(reset_dt, 0.02)
+    model = BlackScholes(0.25)
+
+    def value(start_dt, **kwargs):
+        option = EquityCliquetOption(
+            start_dt, Date(15, 1, 2025), OptionTypes.EUROPEAN_CALL, FrequencyTypes.QUARTERLY, payoff_type=payoff_type
+        )
+        return option.value(reset_dt, 110.0, curve, dividend, model, **kwargs)
+
+    # Two forward start options, the second one in units of its own strike
+    call, t1, t2 = OptionTypes.EUROPEAN_CALL.value, 92.0 / 365.0, 92.0 / 365.0
+    first = european_value(1.0, t1, 1.0, 0.05, 0.02, 0.25, call)
+    second = european_value(1.0, t2, 1.0, 0.05, 0.02, 0.25, call)
+    if payoff_type == CliquetTypes.PRICE:
+        expected = 110.0 * (first + np.exp(-0.02 * t1) * second)
+    else:
+        expected = first + np.exp(-0.05 * t1) * second
+
+    assert value(Date(15, 1, 2024)) == pytest.approx(expected)
+    assert value(Date(15, 1, 2024), fixed_payoff=0.10) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("timing", list(PaymentTimingTypes))
+@pytest.mark.parametrize("payoff_type", list(CliquetTypes))
+def test_cliquet_on_curves_that_start_before_the_valuation_date(timing, payoff_type):
+    """Values are as of the valuation date, whenever the curves start."""
+    option = EquityCliquetOption(
+        Date(15, 1, 2024),
+        Date(15, 1, 2025),
+        OptionTypes.EUROPEAN_CALL,
+        FrequencyTypes.QUARTERLY,
+        payoff_type=payoff_type,
+        payoff_timing_type=timing,
+    )
+
+    def results(value_dt, anchor_dt):
+        curves = FlatDiscountCurve(anchor_dt, 0.05), FlatDiscountCurve(anchor_dt, 0.02)
+        args = value_dt, 110.0, *curves, BlackScholes(0.25)
+        kwargs = {"current_reset_price": 100.0, "fixed_payoff": 0.10}
+        values = [option.value(*args, **kwargs), option.theta(*args, **kwargs)]
+        if value_dt == option.start_dt:
+            values.append(option.value_mc(*args, num_paths=1000).value)
+        return values
+
+    # At the start, in the middle of a period, and on the day before one ends
+    for value_dt in (Date(15, 1, 2024), Date(15, 5, 2024), Date(14, 7, 2024)):
+        assert results(value_dt, Date(1, 12, 2023)) == pytest.approx(results(value_dt, value_dt))
 
 
 @pytest.mark.parametrize("value_dt, fixed", [(Date(14, 4, 2024), None), (Date(14, 7, 2024), 0.03)])
