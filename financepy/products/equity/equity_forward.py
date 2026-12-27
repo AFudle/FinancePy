@@ -59,8 +59,8 @@ class EquityForward:
         check_curve_dt(value_dt, dividend_curve)
         check_stock_price(stock_price)
 
-        discount_df = discount_curve.df(self.expiry_dt)
-        dividend_df = dividend_curve.df(self.expiry_dt)
+        discount_df = discount_curve.df(self.expiry_dt) / discount_curve.df(value_dt)
+        dividend_df = dividend_curve.df(self.expiry_dt) / dividend_curve.df(value_dt)
 
         mkt_fwd_stock_price = stock_price * dividend_df / discount_df
 
@@ -94,8 +94,8 @@ class EquityForward:
         check_curve_dt(value_dt, dividend_curve)
         check_stock_price(stock_price)
 
-        discount_df = discount_curve.df(self.expiry_dt)
-        dividend_df = dividend_curve.df(self.expiry_dt)
+        discount_df = discount_curve.df(self.expiry_dt) / discount_curve.df(value_dt)
+        dividend_df = dividend_curve.df(self.expiry_dt) / dividend_curve.df(value_dt)
 
         mkt_fwd_stock_price = stock_price * dividend_df / discount_df
 
