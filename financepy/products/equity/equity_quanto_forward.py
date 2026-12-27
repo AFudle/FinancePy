@@ -79,8 +79,10 @@ class EquityQuantoForward:
         # ACT/365 annualization convention.
         tau = (self.expiry_dt - value_dt) / 365.0
 
-        foreign_df = foreign_discount_curve.df(self.expiry_dt)
-        dividend_df = dividend_curve.df(self.expiry_dt)
+        foreign_df = (
+            foreign_discount_curve.df(self.expiry_dt) / foreign_discount_curve.df(value_dt)
+        )
+        dividend_df = dividend_curve.df(self.expiry_dt) / dividend_curve.df(value_dt)
 
         if foreign_df <= 0.0 or dividend_df <= 0.0:
             raise FinError("Discount factors must be positive.")
@@ -127,7 +129,9 @@ class EquityQuantoForward:
             correlation,
         )
 
-        domestic_df = domestic_discount_curve.df(self.expiry_dt)
+        domestic_df = (
+            domestic_discount_curve.df(self.expiry_dt) / domestic_discount_curve.df(value_dt)
+        )
 
         if domestic_df <= 0.0:
             raise FinError("Domestic discount factor must be positive.")
