@@ -16,6 +16,7 @@ from ...utils.schedule import Schedule
 from ...utils.helpers import check_argument_types
 from ...utils.helpers import times_from_dates
 from ...utils.helpers import label_to_string
+from ...utils.plot_style import percent_label
 
 import matplotlib.pyplot as plt
 
@@ -809,7 +810,7 @@ class DiscountCurve:
         plt.plot(times, fwds * 100, label="Inst Fwd Rates")
 
         plt.xlabel("Time to Maturity (years)")
-        plt.ylabel(r"Rate (\%)")
+        plt.ylabel(percent_label("Rate (%)"))
         plt.legend()
 
         if ymin is not None and ymax is not None:

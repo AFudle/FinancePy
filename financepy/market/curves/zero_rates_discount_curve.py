@@ -12,6 +12,7 @@ from ...utils.day_count import DayCountTypes
 from ...utils.date import Date
 from ...utils.error import FinError
 from ...utils.frequency import FrequencyTypes
+from ...utils.plot_style import percent_label
 from typing import Union
 
 from ...utils.valuation_log import log_value, log_table, log_row
@@ -167,7 +168,7 @@ class ZeroRatesDiscountCurve(DiscountCurve):
         )
 
         plt.xlabel("Time to Maturity (years)")
-        plt.ylabel(r"Rate (\%)")
+        plt.ylabel(percent_label("Rate (%)"))
         plt.legend()
 
         if ymin is not None and ymax is not None:
