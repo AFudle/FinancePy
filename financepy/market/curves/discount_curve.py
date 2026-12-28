@@ -340,7 +340,8 @@ class DiscountCurve:
 
         start_t = times_from_dates(self.anchor_dt, start_dt, self.curve_dc_type)
         end_t = times_from_dates(self.anchor_dt, end_dt, self.curve_dc_type)
-        t_fwd = end_t - start_t
+        # A period of no length has a rate of zero.
+        t_fwd = np.maximum(end_t - start_t, G_SMALL)
 
         fwd_zero_cc = -np.log(df_fwd) / t_fwd
         return fwd_zero_cc

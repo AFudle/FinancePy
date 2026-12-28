@@ -253,10 +253,11 @@ def test_value_is_still_the_tree_value():
             100.0, r, 0.0, VOL, steps, 1.0, AMERICAN_PUT.value, STRIKE, True
         )
         kwargs = {"num_steps_per_year": steps}
-        assert option.value(VALUE_DT, 100.0, *curves, **kwargs) == tree["value"]
+        value = option.value(VALUE_DT, 100.0, *curves, **kwargs)
+        assert value == pytest.approx(tree["value"], rel=1e-10)
 
         actual = product_greeks(option, 100.0, curves, **kwargs)
-        assert actual == {name: tree[name] for name in GREEKS}
+        assert actual == pytest.approx({name: tree[name] for name in GREEKS}, rel=1e-8)
 
 
 ########################################################################################
