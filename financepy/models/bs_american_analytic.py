@@ -712,7 +712,10 @@ def baw_value(s, t, k, r, q, v, opt_type_value):
 
         euro_type = OptionTypes.EUROPEAN_CALL.value
 
-        if b >= r:
+        # With no dividends to gain, a call is only exercised early if the rate is
+        # negative, since paying the strike sooner then saves interest. (If r < q < 0
+        # there are two exercise boundaries, which this approximation does not handle.)
+        if b >= r and (r >= 0.0 or q < 0.0):
             return european_value(s, t, k, r, q, v, euro_type)
 
         # The boundary does not depend on the spot price, so start at the strike.
@@ -740,9 +743,9 @@ def baw_value(s, t, k, r, q, v, opt_type_value):
 
         euro_type = OptionTypes.EUROPEAN_PUT.value
 
-        # With zero carry on the strike and a non-negative dividend yield,
-        # the European put already dominates immediate exercise.
-        if r == 0.0 and q >= 0.0:
+        # With no interest to earn on the strike and a dividend yield at or above
+        # the rate, the put is never exercised early.
+        if r <= 0.0 and q >= r:
             return european_value(s, t, k, r, q, v, euro_type)
 
         sstar = _baw_secant(k, t, k, r, q, v, -1)
