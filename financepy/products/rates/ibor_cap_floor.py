@@ -29,6 +29,7 @@ from ...models.black import Black
 from ...models.black_shifted import BlackShifted
 from ...models.bachelier import Bachelier
 from ...models.g2pp import G2PlusPlus
+from ...models.lmm import LMM
 from ...models.sabr import SABR
 from ...models.sabr_normal import NormalSABR
 from ...models.sabr_shifted import SABRShifted
@@ -371,6 +372,15 @@ class IborCapFloor:
                 caplet_floorlet_value = v[0] / alpha
             elif self.opt_type == CapFloorTypes.FLOOR:
                 caplet_floorlet_value = v[1] / alpha
+
+        elif isinstance(model, LMM):
+
+            black = Black(model.caplet_vol(t_exp))
+
+            if self.opt_type == CapFloorTypes.CAP:
+                caplet_floorlet_value = black.value(fwd, k, t_exp, df, OptionTypes.EUROPEAN_CALL)
+            elif self.opt_type == CapFloorTypes.FLOOR:
+                caplet_floorlet_value = black.value(fwd, k, t_exp, df, OptionTypes.EUROPEAN_PUT)
 
         else:
             raise FinError("Unknown model type " + str(model))
