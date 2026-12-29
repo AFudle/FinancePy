@@ -163,7 +163,7 @@ class IborBermudanSwaption:
         # moved to a business day, so it can differ from the maturity date
         t_mat = cpn_times[-1]
 
-        df_times, df_values = discount_curve.tree_dfs(t_mat)
+        df_times, df_values = discount_curve.tree_dfs(t_mat, value_dt)
 
         face_amount = 1.0
         strike_price = 1.0  # Floating leg is assumed to price at par
