@@ -211,7 +211,7 @@ def get_heston_paths(
                 s += (
                     drift * s * dt
                     + rtv_plus * s * z_s
-                    + 0.5 * s * v_plus * (z_v * z_v - dt)
+                    + 0.5 * s * v_plus * (z_s * z_s - dt)
                 )
                 s_paths[i_path, i_step] = s
 
