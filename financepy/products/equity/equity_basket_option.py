@@ -107,7 +107,7 @@ class EquityBasketOption:
 
         qs = []
         for curve in dividend_curves:
-            q = curve.zero_rate_cc(self.expiry_dt)
+            q = curve.fwd_zero_rate_cc(value_dt, self.expiry_dt)
             qs.append(q)
 
         v = volatilities
@@ -117,7 +117,7 @@ class EquityBasketOption:
 
         a = np.ones(self.num_assets) * (1.0 / self.num_assets)
 
-        r = discount_curve.zero_rate_cc(self.expiry_dt)
+        r = discount_curve.fwd_zero_rate_cc(value_dt, self.expiry_dt)
         t_exp = option_years(value_dt, self.expiry_dt)
 
         smean = 0.0
@@ -193,7 +193,7 @@ class EquityBasketOption:
 
         qs = []
         for curve in dividend_curves:
-            q = curve.zero_rate_cc(self.expiry_dt)
+            q = curve.fwd_zero_rate_cc(value_dt, self.expiry_dt)
             qs.append(q)
 
         qs = np.array(qs)
@@ -202,7 +202,7 @@ class EquityBasketOption:
 
         num_assets = len(stock_prices)
 
-        r = discount_curve.zero_rate_cc(self.expiry_dt)
+        r = discount_curve.fwd_zero_rate_cc(value_dt, self.expiry_dt)
         mus = r - qs
         k = self.strike_price
 
