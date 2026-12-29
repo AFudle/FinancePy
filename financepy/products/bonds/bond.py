@@ -1501,7 +1501,11 @@ class Bond:
             pv01 = pv01 + year_frac * df
             prev_dt = dt
 
-        asw = (pv_ibor - bond_price / self.par) / pv01
+        # The bond price is paid on the settlement date, so it is discounted to
+        # the curve anchor date like the two present values it is compared with
+        df_settle = discount_curve.df(settle_dt)
+
+        asw = (pv_ibor - df_settle * bond_price / self.par) / pv01
         return asw
 
     ###########################################################################
