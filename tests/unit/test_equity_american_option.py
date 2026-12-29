@@ -425,3 +425,58 @@ def test_barone_adesi_whaley_in_the_money_put_product():
     )
 
     assert value == pytest.approx(30.0, abs=1e-6)
+
+
+########################################################################################
+
+
+@pytest.mark.parametrize("spot", [60.0, 100.0, 150.0])
+@pytest.mark.parametrize(
+    "r, q", [(-0.03, 0.0), (-0.03, 0.02), (-0.03, -0.01), (-0.02, -0.02)]
+)
+def test_barone_adesi_whaley_put_at_negative_rates_is_european(spot, r, q):
+    """With r <= 0 and q >= r the put is never exercised early, so it is worth the
+    same as the European put."""
+
+    args = (spot, 3.0, 100.0, r, q, 0.10)
+
+    value = american_value(
+        *args,
+        OptionTypes.AMERICAN_PUT,
+        BlackScholesAlgorithmTypes.BARONE_ADESI_WHALEY,
+    )
+
+    assert value == pytest.approx(
+        american_value(*args, OptionTypes.EUROPEAN_PUT), abs=1e-10
+    )
+
+
+########################################################################################
+
+
+# References are a CRR tree written separately from the library, averaged over 3,000
+# and 3,001 steps. QuantLib's finite difference engine agrees to 0.003.
+@pytest.mark.parametrize(
+    "spot, reference",
+    [
+        (90.0, 1.2991),
+        (100.0, 4.2757),
+        (150.0, 50.0),
+    ],
+)
+def test_barone_adesi_whaley_call_at_negative_rates(spot, reference):
+    """With r < 0 and no dividends a call can be worth exercising early. At a spot
+    of 150 the European price is 40.88, below the exercise value of 50."""
+
+    value = american_value(
+        spot,
+        3.0,
+        100.0,
+        -0.03,
+        0.0,
+        0.10,
+        OptionTypes.AMERICAN_CALL,
+        BlackScholesAlgorithmTypes.BARONE_ADESI_WHALEY,
+    )
+
+    assert value == pytest.approx(reference, abs=0.05)
