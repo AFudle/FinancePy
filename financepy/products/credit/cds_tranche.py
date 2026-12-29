@@ -12,7 +12,8 @@ from scipy.special import roots_hermitenorm
 from ...models.gauss_copula_onefactor import gauss_tranch_surv_prob_gauss_fit
 from ...models.gauss_copula_onefactor import gauss_tranche_surv_prob_adj_binomial
 from ...models.gauss_copula_onefactor import gauss_tranche_surv_prob_recursion
-from ...models.gauss_copula_lhp import tr_surv_prob_lhp
+from ...models.gauss_copula_lhp import tranche_surv_prob_lhp
+from ...models.gauss_copula_saddlepoint import gauss_tranche_surv_prob_saddlepoint
 
 from ...utils.day_count import DayCountTypes
 from ...utils.frequency import FrequencyTypes
@@ -49,6 +50,7 @@ class DefaultLossDbnAlgoTypes(Enum):
     ADJUSTED_BINOMIAL = 2
     GAUSSIAN = 3
     LHP = 4
+    SADDLEPOINT = 5
 
 
 ########################################################################################
@@ -115,7 +117,7 @@ class CDSTranche:
         upfront,
         running_cpn: float,
         corr1,
-        corr2,
+        corr2=None,
         num_points: int = 32,
         algorithm: DefaultLossDbnAlgoTypes = DefaultLossDbnAlgoTypes.RECURSION,
     ):
@@ -147,12 +149,33 @@ class CDSTranche:
         num_payments = len(payment_dts)
         num_times = num_payments + 1
 
-        # Construct the market factor loadings.
+        # Equal-weight surviving names, with attachment points already adjusted.
+        top = k2 == 1.0
+        if not num_credits:
+            raise FinError("At least one issuer curve is required")
         beta_1 = sqrt(corr1)
-        beta_2 = sqrt(corr2)
-
+        beta_2 = None if top else sqrt(corr2)
         beta_vector1 = np.full(num_credits, beta_1)
-        beta_vector2 = np.full(num_credits, beta_2)
+        beta_vector2 = None if top else np.full(num_credits, beta_2)
+
+        def tranche_survival(attachment, strike, q, beta, loadings):
+            if strike == 0.0:
+                return 1.0
+            if algorithm == DefaultLossDbnAlgoTypes.LHP:
+                return tranche_surv_prob_lhp(
+                    attachment, strike, num_credits, q, recovery_rates, beta
+                )
+            methods = {
+                DefaultLossDbnAlgoTypes.RECURSION: gauss_tranche_surv_prob_recursion,
+                DefaultLossDbnAlgoTypes.ADJUSTED_BINOMIAL: gauss_tranche_surv_prob_adj_binomial,
+                DefaultLossDbnAlgoTypes.GAUSSIAN: gauss_tranch_surv_prob_gauss_fit,
+                DefaultLossDbnAlgoTypes.SADDLEPOINT: gauss_tranche_surv_prob_saddlepoint,
+            }
+            if algorithm not in methods:
+                raise FinError("Unknown loss distribution algorithm")
+            return methods[algorithm](
+                attachment, strike, num_credits, q, recovery_rates, loadings, num_points
+            )
 
         # Initialise the tranche survival curves.
         qt1 = np.ones(num_times)
@@ -187,90 +210,43 @@ class CDSTranche:
                 interp_type,
             )
 
-        # Calculate tranche survival probabilities at each horizon.
+        premium_q = np.ones(num_times)
+        width = k2 - k1
+        # Top-down recovery amortisation is linear only if recoveries
+        # cannot exhaust this tranche. Otherwise a capped expectation is needed.
+        if top and np.mean(recovery_rates) > width + 1e-12:
+            raise FinError("Top tranche requires capped recovery modelling")
+
         for i in range(1, num_times):
-
             q_vector = q_matrix[i, :]
+            if top:
+                # The full portfolio has no correlation parameter. Integrate
+                # the top payoff directly at the attachment correlation.
+                defaults = 1.0 - q_vector
+                if k1 == 0.0:
+                    remaining = 1.0 - np.mean(defaults * (1.0 - recovery_rates))
+                else:
+                    remaining = tranche_survival(k1, k2, q_vector, beta_1, beta_vector1)
+                previous = tranche_surv_curve[i - 1]
+                tol = 1e-9
+                if not np.isfinite(remaining) or not -tol <= remaining <= previous + tol:
+                    raise FinError(
+                        f"Invalid direct survival for [{k1}, {k2}] at {payment_dts[i-1]}, "
+                        f"algorithm={algorithm}, points={num_points}, corr1={corr1}, "
+                        f"previous={previous:.14g}, current={remaining:.14g}"
+                    )
+                tranche_surv_curve[i] = np.clip(remaining, 0.0, previous)
+                outstanding = tranche_surv_curve[i] - np.mean(defaults * recovery_rates) / width
+                if not np.isfinite(outstanding) or not -tol <= outstanding <= premium_q[i-1] + tol:
+                    raise FinError(
+                        f"Invalid outstanding at {payment_dts[i-1]}, algorithm={algorithm}, "
+                        f"previous={premium_q[i-1]:.14g}, current={outstanding:.14g}"
+                    )
+                premium_q[i] = np.clip(outstanding, 0.0, premium_q[i-1])
+                continue
 
-            if algorithm == DefaultLossDbnAlgoTypes.RECURSION:
-
-                qt1[i] = gauss_tranche_surv_prob_recursion(
-                    0.0,
-                    k1,
-                    num_credits,
-                    q_vector,
-                    recovery_rates,
-                    beta_vector1,
-                    num_points,
-                )
-
-                qt2[i] = gauss_tranche_surv_prob_recursion(
-                    0.0,
-                    k2,
-                    num_credits,
-                    q_vector,
-                    recovery_rates,
-                    beta_vector2,
-                    num_points,
-                )
-
-            elif algorithm == DefaultLossDbnAlgoTypes.ADJUSTED_BINOMIAL:
-
-                qt1[i] = gauss_tranche_surv_prob_adj_binomial(
-                    0.0,
-                    k1,
-                    num_credits,
-                    q_vector,
-                    recovery_rates,
-                    beta_vector1,
-                    num_points
-                )
-
-                qt2[i] = gauss_tranche_surv_prob_adj_binomial(
-                    0.0,
-                    k2,
-                    num_credits,
-                    q_vector,
-                    recovery_rates,
-                    beta_vector2,
-                    num_points
-                )
-
-            elif algorithm == DefaultLossDbnAlgoTypes.GAUSSIAN:
-
-                qt1[i] = gauss_tranch_surv_prob_gauss_fit(
-                    0.0,
-                    k1,
-                    num_credits,
-                    q_vector,
-                    recovery_rates,
-                    beta_vector1,
-                    num_points,
-                )
-
-                qt2[i] = gauss_tranch_surv_prob_gauss_fit(
-                    0.0,
-                    k2,
-                    num_credits,
-                    q_vector,
-                    recovery_rates,
-                    beta_vector2,
-                    num_points,
-                )
-
-            elif algorithm == DefaultLossDbnAlgoTypes.LHP:
-
-                qt1[i] = tr_surv_prob_lhp(
-                    0.0, k1, num_credits, q_vector, recovery_rates, beta_1
-                )
-
-                qt2[i] = tr_surv_prob_lhp(
-                    0.0, k2, num_credits, q_vector, recovery_rates, beta_2
-                )
-
-            else:
-                raise FinError("Unknown model type only full and AdjBinomial allowed")
-
+            qt1[i] = tranche_survival(0.0, k1, q_vector, beta_1, beta_vector1)
+            qt2[i] = tranche_survival(0.0, k2, q_vector, beta_2, beta_vector2)
             if qt1[i] > qt1[i - 1]:
                 raise FinError("Tranche k_1 survival probabilities not decreasing.")
 
@@ -288,7 +264,12 @@ class CDSTranche:
         prot_leg_pv = self.cds_contract.prot_leg_pv(
             value_dt, tranche_curve, curve_recovery
         )
-        rpv01 = self.cds_contract.rpv01(value_dt, tranche_curve)[CLEAN]
+        premium_curve = tranche_curve
+        if top:
+            premium_curve = CDSCurve(value_dt, [], libor_curve, curve_recovery)
+            premium_curve.set_times(tranche_times)
+            premium_curve.set_qs(premium_q)
+        rpv01 = self.cds_contract.rpv01(value_dt, premium_curve)[CLEAN]
 
         mtm = self.notional * (prot_leg_pv - upfront - rpv01 * running_cpn)
 

@@ -93,6 +93,8 @@ class BondFRN:
         bus_day_adjust_type = BusDayAdjustTypes.NONE
         date_gen_rule_type = DateGenRuleTypes.BACKWARD
 
+        # If the maturity date falls on the last day of the month we assume
+        # that earlier flows also fall on month ends, as Bond does
         self.cpn_dts = Schedule(
             self.issue_dt,
             self.maturity_dt,
@@ -100,6 +102,7 @@ class BondFRN:
             self.calendar_type,
             bus_day_adjust_type,
             date_gen_rule_type,
+            end_of_month=self.maturity_dt.is_eom(),
         ).generate()
 
     ###########################################################################

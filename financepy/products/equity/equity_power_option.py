@@ -72,8 +72,8 @@ class EquityPowerOption(EquityOption):
         check_curve_dt(value_dt, discount_curve)
         check_curve_dt(value_dt, dividend_curve)
 
-        r = discount_curve.zero_rate_cc(self.expiry_dt)
-        q = dividend_curve.zero_rate_cc(self.expiry_dt)
+        r = discount_curve.fwd_zero_rate_cc(value_dt, self.expiry_dt)
+        q = dividend_curve.fwd_zero_rate_cc(value_dt, self.expiry_dt)
         k = self.strike_price
         s0 = stock_price
         n = self.power
@@ -113,8 +113,8 @@ class EquityPowerOption(EquityOption):
         check_curve_dt(value_dt, discount_curve)
         check_curve_dt(value_dt, dividend_curve)
 
-        r = discount_curve.zero_rate_cc(self.expiry_dt)
-        q = dividend_curve.zero_rate_cc(self.expiry_dt)
+        r = discount_curve.fwd_zero_rate_cc(value_dt, self.expiry_dt)
+        q = dividend_curve.fwd_zero_rate_cc(value_dt, self.expiry_dt)
         k = self.strike_price
         s0 = stock_price
         n = self.power
@@ -152,8 +152,8 @@ class EquityPowerOption(EquityOption):
         if not isinstance(model, BlackScholes):
             raise FinError("Unknown Model Type")
 
-        r = discount_curve.zero_rate_cc(self.expiry_dt)
-        q = dividend_curve.zero_rate_cc(self.expiry_dt)
+        r = discount_curve.fwd_zero_rate_cc(value_dt, self.expiry_dt)
+        q = dividend_curve.fwd_zero_rate_cc(value_dt, self.expiry_dt)
 
         return self.num_options * power_option_delta(
             stock_price, t_exp, self.strike_price,
@@ -224,8 +224,8 @@ class EquityPowerOption(EquityOption):
         if num_paths <= 0:
             raise FinError("Number of paths must be positive")
 
-        r = discount_curve.zero_rate_cc(self.expiry_dt)
-        q = dividend_curve.zero_rate_cc(self.expiry_dt)
+        r = discount_curve.fwd_zero_rate_cc(value_dt, self.expiry_dt)
+        q = dividend_curve.fwd_zero_rate_cc(value_dt, self.expiry_dt)
 
         s0 = stock_price
         k = self.strike_price

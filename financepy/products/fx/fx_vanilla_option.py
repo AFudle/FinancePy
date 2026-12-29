@@ -190,12 +190,15 @@ class FXVanillaOption:
         s0 = spot_fx_rate
         k = self.strike_fx_rate
 
-        # Discount factors to spot and delivery dates
-        df_d_spot = domestic_curve.df(spot_dt)
-        df_f_spot = foreign_curve.df(spot_dt)
+        # Discount factors from the valuation date to spot and delivery dates
+        df_d_value = domestic_curve.df(value_dt)
+        df_f_value = foreign_curve.df(value_dt)
 
-        df_d_del = domestic_curve.df(self.delivery_dt)
-        df_f_del = foreign_curve.df(self.delivery_dt)
+        df_d_spot = domestic_curve.df(spot_dt) / df_d_value
+        df_f_spot = foreign_curve.df(spot_dt) / df_f_value
+
+        df_d_del = domestic_curve.df(self.delivery_dt) / df_d_value
+        df_f_del = foreign_curve.df(self.delivery_dt) / df_f_value
 
         r_d = -np.log(df_d_del / df_d_spot) / t_exp
         r_f = -np.log(df_f_del / df_f_spot) / t_exp
@@ -699,10 +702,13 @@ class FXVanillaOption:
 
         spot_dt = fx_spot_date(self.currency_pair, value_dt)
 
-        df_d_spot = domestic_curve.df(spot_dt)
-        df_f_spot = foreign_curve.df(spot_dt)
-        df_d_del = domestic_curve.df(self.delivery_dt)
-        df_f_del = foreign_curve.df(self.delivery_dt)
+        df_d_value = domestic_curve.df(value_dt)
+        df_f_value = foreign_curve.df(value_dt)
+
+        df_d_spot = domestic_curve.df(spot_dt) / df_d_value
+        df_f_spot = foreign_curve.df(spot_dt) / df_f_value
+        df_d_del = domestic_curve.df(self.delivery_dt) / df_d_value
+        df_f_del = foreign_curve.df(self.delivery_dt) / df_f_value
 
         f0t = spot_fx_rate * (df_f_del / df_f_spot) / (df_d_del / df_d_spot)
 

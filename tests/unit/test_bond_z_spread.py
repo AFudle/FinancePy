@@ -272,6 +272,41 @@ def test_asset_swap_spread_does_not_jump_on_a_coupon_date():
 
 ########################################################################################
 
+
+@pytest.mark.parametrize(
+    "anchor_dt",
+    [
+        Date(15, 9, 2026),  # settlement date
+        Date(11, 9, 2026),  # trade date, two business days before settlement
+        Date(15, 9, 2025),
+    ],
+)
+def test_asset_swap_spread_when_the_curve_starts_before_settlement(anchor_dt):
+    # Only the discounting after settlement matters to the spread. A flat curve
+    # has the same discount factors from settlement wherever it starts, so the
+    # spread must not depend on its anchor date.
+    settle_dt = Date(15, 9, 2026)
+    bond = Bond(
+        Date(15, 6, 2020),
+        Date(15, 6, 2029),
+        0.05,
+        FrequencyTypes.SEMI_ANNUAL,
+        DayCountTypes.ACT_ACT_ICMA,
+    )
+    curve = FlatDiscountCurve(anchor_dt, 0.04)
+
+    # A bond priced off the curve has no spread over that curve
+    curve_price = bond.clean_price_from_discount_curve(settle_dt, curve)
+    asw = bond.asset_swap_spread(settle_dt, curve_price, curve)
+    assert asw == pytest.approx(0.0, abs=1e-12)
+
+    expected = bond.asset_swap_spread(settle_dt, 100.0, FlatDiscountCurve(settle_dt, 0.04))
+    asw = bond.asset_swap_spread(settle_dt, 100.0, curve)
+    assert asw == pytest.approx(expected, abs=1e-12)
+
+
+########################################################################################
+
 if __name__ == "__main__":
     test_z_spread_flat_curve()
     test_z_spread_actual_curve()

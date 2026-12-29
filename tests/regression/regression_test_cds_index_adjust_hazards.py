@@ -18,8 +18,6 @@ from FinTestCases import FinTestCases, global_test_case_mode
 
 test_cases = FinTestCases(__file__, global_test_case_mode)
 
-# TO DO
-
 ########################################################################################
 
 
@@ -176,7 +174,7 @@ def test_perform_cds_index_hazard_rate_adjustment():
 
     index_recovery_rate = 0.40
 
-    tolerance = 1e-4  # should be smaller
+    tolerance = 1e-7
 
     import time
 
@@ -222,6 +220,20 @@ def test_perform_cds_index_hazard_rate_adjustment():
     intrinsic_spd_10yr = (
         cds_index.intrinsic_spread(value_dt, step_in_dt, index_maturity_dts[3], adjusted_issuer_curves) * 10000.0
     )
+
+    adjusted_spreads = [
+        intrinsic_spd_3yr,
+        intrinsic_spd_5yr,
+        intrinsic_spd_7yr,
+        intrinsic_spd_10yr,
+    ]
+    
+    for i in range(len(index_cpns)):
+    
+        market_spread = index_cpns[i] * 10000.0
+        error = adjusted_spreads[i] - market_spread
+    
+        assert abs(error) < 1e-4
 
     # If the adjustment works then this should equal the index spreads
     test_cases.header("LABEL", "VALUE")
