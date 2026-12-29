@@ -30,6 +30,11 @@ Black-Derman-Toy (BDTTree) is registered for European swaptions as well, and
 the same applies to its tree. Its constant volatility sigma is the only fitted
 parameter, so it can match one swaption but is a compromise for several, see
 price_errors for how far off each one is.
+The two-factor Gaussian model (G2PlusPlus) is registered for European swaptions
+and for caps and floors, with fast semi-analytic prices. Several sets of its
+five parameters can fit the same options almost equally well. Use swaptions on
+short and long swaps to inform the correlation rho, and use fixed_params for a
+parameter that is known from elsewhere, for example rho from historical data.
 Other models are added with a new entry or by passing a spec directly."""
 
 from typing import Sequence, Union
@@ -43,6 +48,7 @@ from ...utils.helpers import check_argument_types, label_to_string
 from ...market.curves.discount_curve import DiscountCurve
 from ...models.bdt_tree import BDTTree
 from ...models.bk_tree import BKTree
+from ...models.g2pp import G2PlusPlus
 from ...models.hw_tree import HWTree
 
 ########################################################################################
@@ -133,6 +139,16 @@ CALIBRATION_SPECS = {
         lower_bounds=(0.0,),
         upper_bounds=(2.0,),
         initial_values=(0.20,),
+    ),
+    # G2++. Exchanging the two factors gives the same prices, so the default
+    # start has a slow factor (a, sigma) and a fast one (b, eta). It must not
+    # have equal factors, since the fit could not tell them apart from there.
+    G2PlusPlus: ModelCalibrationSpec(
+        G2PlusPlus,
+        param_names=("a", "sigma", "b", "eta", "rho"),
+        lower_bounds=(0.0, 0.0, 0.0, 0.0, -1.0),
+        upper_bounds=(5.0, 1.0, 5.0, 1.0, 1.0),
+        initial_values=(0.05, 0.01, 0.50, 0.01, -0.50),
     ),
 }
 
