@@ -30,6 +30,7 @@ from ...products.rates.ibor_swap import IborSwap
 from ...models.bachelier import Bachelier
 from ...models.black import Black
 from ...models.black_shifted import BlackShifted
+from ...models.g2pp import G2PlusPlus
 from ...models.sabr import SABR
 from ...models.sabr_normal import NormalSABR
 from ...models.sabr_shifted import SABRShifted
@@ -114,8 +115,9 @@ class IborSwaption:
               model: Model):
         """Valuation of a Ibor European-style swaption using a choice of
         models on a specified valuation date. Models include Black, BlackShifted,
-        Bachelier, SABR, SABRShifted, NormalSABR, HWTree, BKTree and BDTTree.
-        Bachelier and NormalSABR permit negative forwards and strikes."""
+        Bachelier, SABR, SABRShifted, NormalSABR, HWTree, BKTree, BDTTree and
+        G2PlusPlus. Bachelier, NormalSABR and G2PlusPlus permit negative
+        forwards and strikes."""
 
         float_spread = 0.0
 
@@ -257,6 +259,22 @@ class IborSwaption:
                 swaption_price = swaption_px[0]
             else:
                 raise FinError("Unknown swaption option type" + str(self.swap_type))
+
+            # Cancel the multiplication at the end below
+            swaption_price /= pv01
+
+        elif isinstance(model, G2PlusPlus):
+
+            # Discount factors from the valuation date, on the actual dates
+            cpn_dfs = discount_curve.df(cpn_dates) / discount_curve.df(value_dt)
+            swaption_px = model.european_swaption(
+                t_exp, cpn_times[1:], cpn_flows[1:], cpn_dfs[0], cpn_dfs[1:]
+            )
+
+            if self.fixed_leg_type == SwapTypes.PAY:
+                swaption_price = swaption_px[0]
+            elif self.fixed_leg_type == SwapTypes.RECEIVE:
+                swaption_price = swaption_px[1]
 
             # Cancel the multiplication at the end below
             swaption_price /= pv01
