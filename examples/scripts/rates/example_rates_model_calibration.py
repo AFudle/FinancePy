@@ -16,6 +16,7 @@ from financepy.models.black import Black
 from financepy.models.bk_tree import BKTree
 from financepy.models.g2pp import G2PlusPlus
 from financepy.models.hw_tree import HWTree
+from financepy.models.lmm import LMM
 from financepy.market.volatility.rates_model_calibration import RatesModelCalibration
 
 ########################################################################################
@@ -122,3 +123,31 @@ fixed_rho = RatesModelCalibration(
     value_dt, discount_curve, swaptions, market_prices, G2PlusPlus, fixed_params={"rho": -0.7}
 )
 print(fixed_rho)
+
+print()
+
+# The Libor market model has a volatility function and a correlation, so it
+# can be fitted to a matrix of expiries and swap lengths. The volatilities below are made
+# up for swaps of 1, 5 and 10 years. They fall with the length of the swap. The
+# model has five parameters for these 12 prices, so it does not match them all.
+matrix_vols = {1: [0.165, 0.135, 0.120], 3: [0.170, 0.125, 0.115], 5: [0.160, 0.115, 0.105], 10: [0.135, 0.095, 0.085]}
+
+swaptions = []
+market_prices = []
+
+for expiry, vols in matrix_vols.items():
+    for length, vol in zip([1, 5, 10], vols):
+        swaption = IborSwaption(
+            value_dt,
+            value_dt.add_years(expiry),
+            value_dt.add_years(expiry + length),
+            SwapTypes.PAY,
+            0.03,
+            FrequencyTypes.ANNUAL,
+            DayCountTypes.ACT_365F,
+        )
+        swaptions.append(swaption)
+        market_prices.append(swaption.value(value_dt, discount_curve, Black(vol)))
+
+lmm = RatesModelCalibration(value_dt, discount_curve, swaptions, market_prices, LMM)
+lmm.check_calibration(verbose=True)
