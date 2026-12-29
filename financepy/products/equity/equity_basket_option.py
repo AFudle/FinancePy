@@ -124,6 +124,13 @@ class EquityBasketOption:
         for ia in range(0, self.num_assets):
             smean = smean + s[ia] * a[ia]
 
+        if t_exp == 0.0:
+            if self.opt_type == OptionTypes.EUROPEAN_CALL:
+                return max(smean - self.strike_price, 0.0)
+            if self.opt_type == OptionTypes.EUROPEAN_PUT:
+                return max(self.strike_price - smean, 0.0)
+            raise FinError("Unknown OPTION_TYPE")
+
         ln_s0_k = np.log(smean / self.strike_price)
         sqrt_t = np.sqrt(t_exp)
 
