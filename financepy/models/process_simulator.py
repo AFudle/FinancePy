@@ -134,6 +134,21 @@ class ProcessSimulator:
 ###############################################################################
 
 
+@njit(cache=True)
+def num_steps_and_dt(t, dt):
+    """Number of time steps from 0 to t and their length, which is dt adjusted
+    so that the last step ends at t."""
+
+    if t == 0.0:
+        return 0, dt
+
+    num_steps = max(1, int(round(t / dt)))
+    return num_steps, t / num_steps
+
+
+###############################################################################
+
+
 @njit(
     float64[:, :](
         int64,
@@ -169,8 +184,7 @@ def get_heston_paths(
 ):
 
     np.random.seed(seed)
-    dt = 1.0 / num_annual_steps
-    num_steps = int(t / dt)
+    num_steps, dt = num_steps_and_dt(t, 1.0 / num_annual_steps)
     s_paths = np.empty(shape=(num_paths, num_steps + 1))
     s_paths[:, 0] = s0
     sdt = sqrt(dt)
@@ -230,7 +244,7 @@ def get_heston_paths(
         k_2 = gamma2 * dt * (kappa * rho / sigma - 0.5) + rho / sigma
         k_3 = gamma1 * dt * (1.0 - rho * rho)
         k4 = gamma2 * dt * (1.0 - rho * rho)
-        a = k_2 + 0.5 * k4
+        aa = k_2 + 0.5 * k4
         mu = drift
         c1 = sigma2 * q * (1.0 - q) / kappa
         c2 = theta * sigma2 * ((1.0 - q) ** 2) / 2.0 / kappa
@@ -253,8 +267,8 @@ def get_heston_paths(
                     b = sqrt(b2)
                     z_v = norminvcdf(u)
                     vnp = a * ((b + z_v) ** 2)
-                    d = 1.0 - 2.0 * a * a
-                    m = exp((a * b2 * a) / d) / sqrt(d)
+                    d = 1.0 - 2.0 * aa * a
+                    m = exp((aa * b2 * a) / d) / sqrt(d)
                     k_0 = -log(m) - (k_1 + 0.5 * k_3) * vn
                 else:
                     p = (psi - 1.0) / (psi + 1.0)
@@ -265,7 +279,7 @@ def get_heston_paths(
                     else:
                         vnp = log((1.0 - p) / (1.0 - u)) / beta
 
-                    m = p + beta * (1.0 - p) / (beta - a)
+                    m = p + beta * (1.0 - p) / (beta - aa)
                     k_0 = -log(m) - (k_1 + 0.5 * k_3) * vn
 
                 x += (
@@ -296,8 +310,7 @@ def get_heston_paths(
 def get_gbm_paths(num_paths, num_annual_steps, t, mu, stock_price, sigma, scheme, seed):
 
     np.random.seed(seed)
-    dt = 1.0 / num_annual_steps
-    num_time_steps = int(t / dt + 0.50)
+    num_time_steps, dt = num_steps_and_dt(t, 1.0 / num_annual_steps)
     vsqrt_dt = sigma * sqrt(dt)
     m = exp((mu - sigma * sigma / 2.0) * dt)
 
@@ -351,8 +364,7 @@ def get_vasicek_paths(
 ):
 
     np.random.seed(seed)
-    dt = 1.0 / num_annual_steps
-    num_steps = int(t / dt)
+    num_steps, dt = num_steps_and_dt(t, 1.0 / num_annual_steps)
     sigma_sqrt_dt = sigma * sqrt(dt)
 
     if scheme == VasicekNumericalSchemeTypes.NORMAL.value:
@@ -397,8 +409,7 @@ def get_cir_paths(
 ):
 
     np.random.seed(seed)
-    dt = 1.0 / num_annual_steps
-    num_steps = int(t / dt)
+    num_steps, dt = num_steps_and_dt(t, 1.0 / num_annual_steps)
     rate_path = np.empty(shape=(num_paths, num_steps + 1))
     rate_path[:, 0] = r0
 

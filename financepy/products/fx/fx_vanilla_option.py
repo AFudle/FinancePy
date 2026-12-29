@@ -26,7 +26,7 @@ from ...models.bs_european_analytic import european_value, delta
 
 from ...utils.helpers import check_argument_types, label_to_string
 
-from ...utils.math import normcdf
+from ...utils.math import normcdf_vect
 
 from ...models.model import Model
 from ...market.curves.discount_curve import DiscountCurve
@@ -57,29 +57,6 @@ def f(volatility: float, *args):
     obj_fn = vdf - price
 
     return obj_fn
-
-
-########################################################################################
-
-
-def fvega(volatility: float, *args):
-    """This is the derivative of the objective function with respect to the
-    option volatility. It is used to speed up the determination of the FX
-    Option implied volatility which is computed in the class below."""
-
-    self = args[0]
-    value_dt = args[1]
-    spot_fx_rate = args[2]
-    domestic_curve = args[3]
-    foreign_curve = args[4]
-#    price = args[5]
-    currency_pair = args[6]
-
-    model = BlackScholes(volatility)
-
-    fprime = self.vega(value_dt, spot_fx_rate, domestic_curve, foreign_curve, model)
-
-    return fprime
 
 
 ########################################################################################
@@ -275,37 +252,11 @@ class FXVanillaOption:
                     OptionTypes.EUROPEAN_PUT.value
                 )
 
-            elif self.opt_type == OptionTypes.AMERICAN_CALL:
+            elif self._is_american():
 
-                num_steps_per_year = 100
+                tree = self._american_tree(s0, t_exp, r_d, r_f, volatility)
+                vdf = df_d_spot * tree["value"]
 
-                vdf = df_d_spot * crr_tree_val_avg(
-                    s0,
-                    r_d,
-                    r_f,
-                    volatility,
-                    num_steps_per_year,
-                    t_exp,
-                    OptionTypes.AMERICAN_CALL.value,
-                    k,
-                    True
-                )["value"]
-
-            elif self.opt_type == OptionTypes.AMERICAN_PUT:
-
-                num_steps_per_year = 100
-
-                vdf = df_d_spot * crr_tree_val_avg(
-                    s0,
-                    r_d,
-                    r_f,
-                    volatility,
-                    num_steps_per_year,
-                    t_exp,
-                    OptionTypes.AMERICAN_PUT.value,
-                    k,
-                    True
-                )["value"]
             else:
                 raise FinError("Unknown OPTION_TYPE")
 
@@ -346,6 +297,42 @@ class FXVanillaOption:
             "ccy_dom": self.dom_name,
             "ccy_for": self.for_name,
         }
+
+    ###########################################################################
+
+    def _is_american(self):
+        """True if the option can be exercised before it expires."""
+
+        return self.opt_type in (
+            OptionTypes.AMERICAN_CALL, OptionTypes.AMERICAN_PUT
+        )
+
+    ###########################################################################
+
+    def _american_tree(
+        self,
+        spot_fx_rate: float,
+        t_exp: float,
+        r_d: float,
+        r_f: float,
+        volatility: float,
+    ):
+        """Value, delta, gamma and theta of an American option from a CRR tree.
+        The value is the premium paid on the spot date."""
+
+        num_steps_per_year = 100
+
+        return crr_tree_val_avg(
+            spot_fx_rate,
+            r_d,
+            r_f,
+            volatility,
+            num_steps_per_year,
+            t_exp,
+            self.opt_type.value,
+            self.strike_fx_rate,
+            True
+        )
 
     ###########################################################################
 
@@ -421,9 +408,15 @@ class FXVanillaOption:
 
             v = np.maximum(v, G_SMALL)
 
-            pips_spot_delta = delta(s0, t_exp, k, r_d, r_f, v, self.opt_type.value)
+            if self._is_american():
+                tree = self._american_tree(s0, t_exp, r_d, r_f, v)
+                pips_spot_delta = tree["delta"]
+                vpctf = tree["value"] / s0
+            else:
+                pips_spot_delta = delta(s0, t_exp, k, r_d, r_f, v, self.opt_type.value)
+                vpctf = european_value(s0, t_exp, k, r_d, r_f, v, self.opt_type.value) / s0
+
             pips_fwd_delta = pips_spot_delta * np.exp(r_f * t_exp)
-            vpctf = european_value(s0, t_exp, k, r_d, r_f, v, self.opt_type.value) / s0
             pct_spot_delta_prem_adj = pips_spot_delta - vpctf
             pct_fwd_delta_prem_adj = np.exp(r_f * t_exp) * (pips_spot_delta - vpctf)
 
@@ -490,6 +483,9 @@ class FXVanillaOption:
 
             volatility = np.maximum(volatility, 1e-10)
 
+            if self._is_american():
+                return self._american_tree(s0, t_exp, r_d, r_f, volatility)["gamma"]
+
             ln_s0_k = np.log(s0 / k)
             sqrt_t = np.sqrt(t_exp)
             den = volatility * sqrt_t
@@ -533,6 +529,13 @@ class FXVanillaOption:
 
             volatility = np.maximum(volatility, 1e-10)
 
+            if self._is_american():
+                # The tree does not give vega, so bump the volatility
+                bump = min(0.005, 0.5 * volatility)
+                v_up = self._american_tree(s0, t_exp, r_d, r_f, volatility + bump)
+                v_dn = self._american_tree(s0, t_exp, r_d, r_f, volatility - bump)
+                return (v_up["value"] - v_dn["value"]) / (2.0 * bump)
+
             ln_s0_k = np.log(s0 / k)
             sqrt_t = np.sqrt(t_exp)
             den = volatility * sqrt_t
@@ -575,6 +578,9 @@ class FXVanillaOption:
 
             vol = np.maximum(vol, 1e-10)
 
+            if self._is_american():
+                return self._american_tree(s0, t_exp, r_d, r_f, vol)["theta"]
+
             ln_s0_k = np.log(s0 / k)
             sqrt_t = np.sqrt(t_exp)
             den = vol * sqrt_t
@@ -585,12 +591,12 @@ class FXVanillaOption:
 
             if self.opt_type == OptionTypes.EUROPEAN_CALL:
                 v = -s0 * np.exp(-r_f * t_exp) * normcdf_prime(d1) * vol / 2.0 / sqrt_t
-                v = v + r_f * s0 * np.exp(-r_f * t_exp) * normcdf(d1)
-                v = v - r_d * k * np.exp(-r_d * t_exp) * normcdf(d2)
+                v = v + r_f * s0 * np.exp(-r_f * t_exp) * normcdf_vect(d1)
+                v = v - r_d * k * np.exp(-r_d * t_exp) * normcdf_vect(d2)
             elif self.opt_type == OptionTypes.EUROPEAN_PUT:
                 v = -s0 * np.exp(-r_f * t_exp) * normcdf_prime(d1) * vol / 2.0 / sqrt_t
-                v = v + r_d * k * np.exp(-r_d * t_exp) * normcdf(-d2)
-                v = v - r_f * s0 * np.exp(-r_f * t_exp) * normcdf(-d1)
+                v = v + r_d * k * np.exp(-r_d * t_exp) * normcdf_vect(-d2)
+                v = v - r_f * s0 * np.exp(-r_f * t_exp) * normcdf_vect(-d1)
             else:
                 raise FinError("Unknown OPTION_TYPE")
 
@@ -627,32 +633,50 @@ class FXVanillaOption:
                            foreign_curve: DiscountCurve,
                            model: Model,
                            price: float):
-        """This function determines the implied volatility of an FX option
-        given a price and the other option details. It uses a one-dimensional
-        Newton root search algorith to determine the implied volatility."""
+        """Calculate the Black-Scholes implied volatility of an FX option from
+        its price, the "v" of value(). The result is zero if the price is the
+        lowest possible one, and nan if no volatility gives the price."""
 
-        s0 = spot_fx_rate
+        t_exp, r_d, r_f = self._spot_to_delivery(
+            value_dt, domestic_curve, foreign_curve
+        )
+
+        if t_exp <= 0.0:
+            return np.nan
 
         argtuple = (
             self,
             value_dt,
-            s0,
+            spot_fx_rate,
             domestic_curve,
             foreign_curve,
-            price,
-            self.currency_pair
+            price
         )
 
-        sigma = optimize.newton(
-            f,
-            x0=0.2,
-            fprime=fvega,
-            args=argtuple,
-            tol=1e-6,
-            maxiter=50,
-            fprime2=None,
-        )
-        return sigma
+        low = 1e-4
+
+        if self._is_american():
+            # The tree has 100 steps a year, so below |r_d - r_f| / 10 it has
+            # no valid probabilities
+            low = max(low, 0.11 * abs(r_d - r_f))
+
+        price_diff = f(low, *argtuple)
+
+        if abs(price_diff) <= 1e-14 * self.strike_fx_rate:
+            return 0.0
+
+        if price_diff > 0.0:
+            return np.nan
+
+        # The value rises with the volatility
+        high = max(0.2, 2.0 * low)
+
+        while f(high, *argtuple) < 0.0:
+            high *= 2.0
+            if high > 10.0:
+                return np.nan
+
+        return optimize.brentq(f, low, high, args=argtuple, xtol=1e-8)
 
     ###########################################################################
 
@@ -690,7 +714,7 @@ class FXVanillaOption:
         else:
             raise FinError("Model Type invalid")
 
-        np.random.seed(seed)
+        rng = np.random.default_rng(seed)
 
         mu = np.log(f0t / spot_fx_rate) / t_exp
 
@@ -700,7 +724,7 @@ class FXVanillaOption:
         s0 = spot_fx_rate
 
         # Use Antithetic variables
-        g = np.random.normal(0.0, 1.0, size=(1, num_paths))
+        g = rng.standard_normal(size=(1, num_paths))
         s = s0 * np.exp((mu - v2 / 2.0) * t_exp)
         m = np.exp(g * sqrt_dt * volatility)
         s_1 = s * m

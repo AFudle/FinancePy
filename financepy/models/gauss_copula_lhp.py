@@ -174,7 +174,7 @@ def portfolio_cdf_lhp(
     portfolio_el /= num_credits
 
     # No defaults, so the loss is zero with certainty
-    if p == 0.0:
+    if p == 0:
         return 1.0
 
     recovery = 1.0 - portfolio_el / p

@@ -166,6 +166,40 @@ def test_act_365_l_without_reference_end_date():
 ########################################################################################
 
 
+def test_act_365_l_counts_a_leap_day_in_a_middle_year():
+
+    # A long first period can span more than one year. The 366 denominator
+    # applies whenever a 29 February falls inside the period, so a leap day in
+    # a year between the two ends must count even when neither end year is a
+    # leap year.
+
+    day_count = DayCount(DayCountTypes.ACT_365L)
+
+    period_start = Date(1, 6, 2021)
+    period_end = Date(1, 6, 2025)
+
+    assert day_count.year_frac(period_start, period_end, period_end, FrequencyTypes.ANNUAL) == (
+        1461.0 / 366.0,
+        1461.0,
+        366,
+    )
+
+    # The same period starting in a leap year, after its own 29 February, must
+    # not lose the leap day in 2024 either.
+
+    period_start = Date(1, 3, 2020)
+    period_end = Date(1, 3, 2024)
+
+    assert day_count.year_frac(period_start, period_end, period_end, FrequencyTypes.ANNUAL) == (
+        1461.0 / 366.0,
+        1461.0,
+        366,
+    )
+
+
+########################################################################################
+
+
 def test_year_frace_simple():
 
     dc_type = DayCountTypes.JULIAN
@@ -178,3 +212,19 @@ def test_year_frace_simple():
     # A Julian year is 365.25 days, so this must not collapse onto ACT_365F.
     act_365f = DayCount(DayCountTypes.ACT_365F).year_frac(start, end, end, fin_freq)
     assert answer[0] != act_365f[0]
+
+
+########################################################################################
+
+
+def test_act_act_isda_intraday():
+    # The time of day counts across a year end as it does within a year.
+
+    day_count = DayCount(DayCountTypes.ACT_ACT_ISDA)
+    noon_1 = Date(31, 12, 2023, 12)
+    noon_2 = Date(1, 1, 2024, 12)
+
+    acc_factor, num, _ = day_count.year_frac(noon_1, noon_2)
+
+    assert abs(acc_factor - (0.5 / 365 + 0.5 / 366)) < 1e-10
+    assert abs(num - 1.0) < 1e-10

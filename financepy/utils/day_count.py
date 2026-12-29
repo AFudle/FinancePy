@@ -5,7 +5,6 @@
 from enum import Enum
 
 from .date import Date
-from .date import datediff
 from .date import is_leap_year
 from .error import FinError
 from .frequency import FrequencyTypes, annual_frequency
@@ -208,8 +207,8 @@ class DayCount:
                 acc_factor = (dt2 - dt1) / denom1
                 return acc_factor, num, den
             else:
-                day_years_1 = datediff(dt1, Date(1, 1, y1 + 1))
-                day_years_2 = datediff(Date(1, 1, y2), dt2)
+                day_years_1 = Date(1, 1, y1 + 1) - dt1
+                day_years_2 = dt2 - Date(1, 1, y2)
                 acc_factor1 = day_years_1 / denom1
                 acc_factor2 = day_years_2 / denom2
                 year_diff = y2 - y1 - 1.0
@@ -261,19 +260,17 @@ class DayCount:
             num = dt2 - dt1
             den = 365
 
-            if is_leap_year(y1):
-                feb29 = Date(29, 2, y1)
-            elif is_leap_year(y3):
-                feb29 = Date(29, 2, y3)
-            else:
-                feb29 = Date(1, 1, 1900)
-
             if frequency == 1:
-                if feb29 > dt1 and feb29 <= dt3:
-                    den = 366
-            else:
-                if is_leap_year(y3) is True:
-                    den = 366
+                # The 366 denominator applies when the period contains a 29
+                # February. A long first period can span several years, so
+                # every year between the two ends has to be checked and not
+                # only the year of dt1 or dt3.
+                for year in range(y1, y3 + 1):
+                    if is_leap_year(year) and dt1 < Date(29, 2, year) <= dt3:
+                        den = 366
+                        break
+            elif is_leap_year(y3) is True:
+                den = 366
 
             acc_factor = num / den
             return acc_factor, num, den

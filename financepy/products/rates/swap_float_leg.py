@@ -50,10 +50,21 @@ class SwapFloatLeg:
         bus_day_adjust_type: BusDayAdjustTypes = BusDayAdjustTypes.FOLLOWING,
         date_gen_rule_type: DateGenRuleTypes = DateGenRuleTypes.BACKWARD,
         end_of_month: bool = False,
+        *,
+        include_principal: bool = True,
     ) -> None:
-        """Create the fixed leg of a swap contract giving the contract start
-        date, its maturity, fixed coupon, fixed leg frequency, fixed leg day
-        count convention and notional."""
+        """Create the floating leg of a swap contract giving the contract start
+        date, its maturity, spread, floating leg frequency, floating leg day
+        count convention and notional.
+
+        `principal` is the fraction of final outstanding notional redeemed
+        on the final payment date (zero by default). Set `include_principal`
+        to False to exclude this amount from both valuation and the cashflow
+        report. True includes the configured fraction, preserving the
+        behavior of existing calls. Ordinary interest rate swaps exchange
+        coupons only. Principal can be a contractual exchange (for example,
+        in cross-currency swaps) or a theoretical bond-equivalent redemption.
+        """
 
         check_argument_types(self.__init__, locals())
 
@@ -75,6 +86,7 @@ class SwapFloatLeg:
         self.freq_type = freq_type
         self.payment_lag = payment_lag
         self.principal = principal
+        self.include_principal = include_principal
         self.notional = notional
         self.notional_array = []
         self.spread = spread
@@ -181,7 +193,6 @@ class SwapFloatLeg:
         self.payment_pvs = []
         self.cumulative_pvs = []
 
-        df_value = discount_curve.df(value_dt)
         leg_pv = 0.0
         num_payments = len(self.payment_dts)
         first_payment = False
@@ -189,14 +200,40 @@ class SwapFloatLeg:
         if not self.notional_array:
             self.notional_array = [self.notional] * num_payments
 
+        # Discount all the unsettled payments with one call to the curve. The
+        # valuation date goes last so the same call gives its discount factor
+        unsettled = [i for i in range(num_payments) if self.payment_dts[i] > value_dt]
+        curve_dfs = discount_curve.df([self.payment_dts[i] for i in unsettled] + [value_dt]).tolist()
+        df_value = curve_dfs.pop()
+        dfs = dict(zip(unsettled, curve_dfs))
+
+        # The first unsettled payment takes the supplied fixing, if there is one
+        if first_fixing_rate is not None:
+            projected = unsettled[1:]
+        else:
+            projected = unsettled
+
+        fwd_rates = {}
+
+        if projected:
+
+            # The index curve interpolates discount factors using
+            # its own curve_dc_type. The coupon accrual convention
+            # applies only to the simple forward-rate denominator.
+            # Use the curve API to keep these conventions distinct.
+            curve_fwd_rates = index_curve.fwd_rate(
+                [self.start_accrued_dts[i] for i in projected],
+                [self.end_accrued_dts[i] for i in projected],
+                accrual_dc_type=self.accrual_dc_type,
+            )
+            fwd_rates = dict(zip(projected, curve_fwd_rates.tolist()))
+
         for i_pmnt in range(0, num_payments):
 
             payment_dt = self.payment_dts[i_pmnt]
 
             if payment_dt > value_dt:
 
-                start_accrued_dt = self.start_accrued_dts[i_pmnt]
-                end_accrued_dt = self.end_accrued_dts[i_pmnt]
                 pay_alpha = self.year_fracs[i_pmnt]
 
                 if first_payment is False and first_fixing_rate is not None:
@@ -206,19 +243,11 @@ class SwapFloatLeg:
 
                 else:
 
-                    # The index curve interpolates discount factors using
-                    # its own curve_dc_type. The coupon accrual convention
-                    # applies only to the simple forward-rate denominator.
-                    # Use the curve API to keep these conventions distinct.
-                    fwd_rate = index_curve.fwd_rate(
-                        start_accrued_dt,
-                        end_accrued_dt,
-                        accrual_dc_type=self.accrual_dc_type,
-                    )
+                    fwd_rate = fwd_rates[i_pmnt]
 
                 payment_amount = (fwd_rate + self.spread) * pay_alpha * self.notional_array[i_pmnt]
 
-                df_payment = discount_curve.df(payment_dt) / df_value
+                df_payment = dfs[i_pmnt] / df_value
                 payment_pv = payment_amount * df_payment
                 leg_pv += payment_pv
 
@@ -236,7 +265,11 @@ class SwapFloatLeg:
                 self.payment_pvs.append(0.0)
                 self.cumulative_pvs.append(leg_pv)
 
-        if payment_dt > value_dt:
+        # Older stored legs can lack the flag and retain their principal fraction.
+        principal_outstanding = (
+            payment_dt > value_dt and getattr(self, "include_principal", True)
+        )
+        if principal_outstanding:
             payment_pv = self.principal * df_payment * self.notional_array[-1]
             self.payment_pvs[-1] += payment_pv
             leg_pv += payment_pv
@@ -248,14 +281,15 @@ class SwapFloatLeg:
         if pv_only:
             return leg_pv
 
-        return leg_pv, self._cashflow_report_from_cached_values()
+        return leg_pv, self._cashflow_report_from_cached_values(principal_outstanding)
 
     ###########################################################################
 
-    def _cashflow_report_from_cached_values(self):
+    def _cashflow_report_from_cached_values(self, principal_outstanding: bool):
         """After calling value(...) function, internal members store
         cashflow-by-cashflow values
-        Return them in a dataframe
+        Return them in a dataframe. The final payment includes principal
+        redemption when principal is included and the payment remains outstanding.
 
         Returns:
             pd.DataFrame: cashflow values and related data
@@ -268,7 +302,16 @@ class SwapFloatLeg:
         df["end_accrual_date"] = self.end_accrued_dts
         df["year_frac"] = self.year_fracs
         df["rate"] = self.rates
-        df["payment"] = np.array(self.payments) * leg_type_sign
+        payments = np.array(self.payments) * leg_type_sign
+        if principal_outstanding:
+            redemption = leg_type_sign * self.principal * self.notional_array[-1]
+            # Preserve the precision of both coupons and the principal repayment.
+            if redemption != 0.0:
+                payments = payments.astype(
+                    np.result_type(payments, redemption), copy=False
+                )
+            payments[-1] += redemption
+        df["payment"] = payments
         df["payment_df"] = self.payment_dfs
         df["payment_pv"] = np.array(self.payment_pvs) * leg_type_sign
         df["leg"] = "FLOAT"

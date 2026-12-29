@@ -16,6 +16,7 @@ from ...utils.schedule import Schedule
 from ...utils.helpers import check_argument_types
 from ...utils.helpers import times_from_dates
 from ...utils.helpers import label_to_string
+from ...utils.plot_style import percent_label
 
 import matplotlib.pyplot as plt
 
@@ -220,7 +221,7 @@ class DiscountCurve:
         start_t: Union[float, list, np.ndarray],
         end_t: Union[float, list, np.ndarray],
         accrual: Union[float, list, np.ndarray] = None,
-        freq_type: FrequencyTypes = None,
+        freq_type: FrequencyTypes = FrequencyTypes.SIMPLE_INTEREST,
     ):
         """Forward rate between curve times."""
 
@@ -637,16 +638,26 @@ class DiscountCurve:
 
     ###########################################################################
 
-    def tree_dfs(self, t_max: float):
+    def tree_dfs(self, t_max: float, value_dt: Date = None):
         """Times and discount factors for the short rate trees, which measure
-        time as days / G_DAYS_IN_YEAR from the anchor date. A curve on another
-        day count clock is sampled daily out to t_max years."""
+        time as days / G_DAYS_IN_YEAR from the valuation date and interpolate
+        with flat forward rates. The valuation date is the anchor date unless a
+        later one is given. A curve that starts before the valuation date, that
+        has another day count clock or that is not flat forward between its own
+        times is sampled daily out to t_max years."""
 
-        if self.curve_dc_type == DayCountTypes.ACT_365F:
+        if value_dt is None:
+            value_dt = self.anchor_dt
+
+        if (
+            value_dt == self.anchor_dt
+            and getattr(self, "_interp_type", None) == InterpTypes.FLAT_FWD_RATES
+            and self.curve_dc_type == DayCountTypes.ACT_365F
+        ):
             return self._times, self._dfs
 
         days = np.arange(int(t_max * G_DAYS_IN_YEAR) + 2)
-        dfs = self.df(self.anchor_dt.add_days(days))
+        dfs = self.df(value_dt.add_days(days)) / self.df(value_dt)
         return days / G_DAYS_IN_YEAR, dfs
 
     ###########################################################################
@@ -684,13 +695,24 @@ class DiscountCurve:
         """
 
         if interp_type is None:
-            interp_type = self._interp_type
+            interp_type = getattr(self, "_interp_type", None)
 
         if bucket_start < 0.0:
             raise FinError("Bucket start must be non-negative.")
 
         if bucket_end <= bucket_start:
             raise FinError("Bucket end must be after bucket start.")
+
+        if interp_type is None:
+            # The curve is a formula or a composite, with no interpolated nodes
+            # to shift, so put the forward rate shift on top of it instead.
+            # Imported here as the composite curve is itself a DiscountCurve.
+            from .composite_discount_curve import CompositeDiscountCurve
+
+            shift_curve = _BucketShiftCurve(
+                self.anchor_dt, bucket_start, bucket_end, bump_size, self.curve_dc_type
+            )
+            return CompositeDiscountCurve([self, shift_curve])
 
         times = self._times.copy()
         dfs = self._dfs.copy()
@@ -804,7 +826,7 @@ class DiscountCurve:
         plt.plot(times, fwds * 100, label="Inst Fwd Rates")
 
         plt.xlabel("Time to Maturity (years)")
-        plt.ylabel(r"Rate (\%)")
+        plt.ylabel(percent_label("Rate (%)"))
         plt.legend()
 
         if ymin is not None and ymax is not None:
@@ -866,3 +888,51 @@ class DiscountCurve:
     def _print(self):
         """Simple print function for backward compatibility."""
         print(self)
+
+
+########################################################################################
+
+
+class _BucketShiftCurve(DiscountCurve):
+    """Curve whose continuously compounded forward rate is shift between
+    bucket_start and bucket_end years, and zero elsewhere."""
+
+    def __init__(
+        self,
+        anchor_dt: Date,
+        bucket_start: float,
+        bucket_end: float,
+        shift: float,
+        curve_dc_type: DayCountTypes,
+    ) -> None:
+
+        self.anchor_dt = anchor_dt
+        self.curve_dc_type = curve_dc_type
+        self._interp_type = None
+        self._bucket_start = bucket_start
+        self._bucket_end = bucket_end
+        self._shift = shift
+
+    ###########################################################################
+
+    def df_t(self, t: Union[float, np.ndarray]):
+        """Discount factor for a time or a vector of times."""
+
+        times, scalar_input = self._to_time_array(t)
+        shifted_lengths = np.maximum(
+            0.0, np.minimum(times, self._bucket_end) - self._bucket_start
+        )
+        dfs = np.exp(-self._shift * shifted_lengths)
+
+        return float(dfs[0]) if scalar_input else dfs
+
+    ###########################################################################
+
+    def __repr__(self):
+
+        s = label_to_string("OBJECT TYPE", type(self).__name__)
+        s += label_to_string("ANCHOR DATE", self.anchor_dt)
+        s += label_to_string("BUCKET START (YRS)", self._bucket_start)
+        s += label_to_string("BUCKET END (YRS)", self._bucket_end)
+        s += label_to_string("SHIFT", self._shift)
+        return s

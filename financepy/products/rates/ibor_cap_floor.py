@@ -4,7 +4,6 @@
 
 # TODO: Implied volatility
 # TODO: Term structure of volatility
-# TODO: Check that curve anchor date is valuation date ?
 
 from typing import Optional
 from typing import Union
@@ -135,15 +134,18 @@ class IborCapFloor:
 
     def value(self, value_dt: Date, libor_curve: DiscountCurve, model: Model):
         """Value the cap or floor using the chosen model which specifies
-        the volatility of the Ibor rate to the cap start date. Bachelier and
-        NormalSABR permit negative strikes."""
+        the volatility of the Ibor rate to the cap start date. Bachelier,
+        NormalSABR and the shifted models permit negative strikes.
+
+        A valuation date inside an accrual period needs last_fixing, since the
+        rate for that period was fixed before the curve begins."""
 
         check_curve_dt(value_dt, libor_curve)
 
         num_options = len(self.caplet_floorlet_dates)
         strike_rate = self.strike_rate
 
-        if strike_rate < 0.0 and not isinstance(model, (Bachelier, NormalSABR)):
+        if strike_rate < 0.0 and not isinstance(model, (Bachelier, NormalSABR, BlackShifted, SABRShifted)):
             raise FinError("Strike < 0.0")
 
         if num_options <= 1:
@@ -181,13 +183,21 @@ class IborCapFloor:
         start_dt = self.start_dt if first == 1 else self.caplet_floorlet_dates[first - 1]
         end_dt = self.caplet_floorlet_dates[first]
 
+        if self.last_fixing is None and start_dt < value_dt:
+            raise FinError(
+                "The caplet or floorlet starting on "
+                f"{start_dt} has already fixed, so its rate is not in the curve. "
+                "Pass last_fixing to value a cap or floor on a date inside an "
+                "accrual period."
+            )
+
         if self.last_fixing is None:
             fwd_rate = libor_curve.fwd_rate(start_dt, end_dt, self.accrual_dc_type)
         else:
             fwd_rate = self.last_fixing
 
         alpha = dc_counter.year_frac(start_dt, end_dt)[0]
-        df = libor_curve.df(end_dt)
+        df = self._df_to_value_dt(value_dt, end_dt, libor_curve)
 
         if self.opt_type == CapFloorTypes.CAP:
             caplet_floorlet_value = df * alpha * max(fwd_rate - strike_rate, 0.0)
@@ -216,7 +226,7 @@ class IborCapFloor:
             end_dt = self.caplet_floorlet_dates[i]
             alpha = dc_counter.year_frac(start_dt, end_dt)[0]
 
-            df = libor_curve.df(end_dt)
+            df = self._df_to_value_dt(value_dt, end_dt, libor_curve)
             fwd_rate = libor_curve.fwd_rate(start_dt, end_dt, self.accrual_dc_type)
 
             if self.opt_type == CapFloorTypes.CAP:
@@ -241,6 +251,19 @@ class IborCapFloor:
 
     ###########################################################################
 
+    def _df_to_value_dt(self, value_dt: Date, dt: Date, libor_curve: DiscountCurve):
+        """Discount factor from dt to the valuation date, which may be later
+        than the anchor date of the curve."""
+
+        df = libor_curve.df(dt)
+
+        if libor_curve.anchor_dt < value_dt:
+            df /= libor_curve.df(value_dt)
+
+        return df
+
+    ###########################################################################
+
     def value_caplet_floor_let(self, value_dt: Date, caplet_start_dt: Date, caplet_end_dt: Date, libor_curve: DiscountCurve, model: Model):
         """Value the caplet or floorlet using a specific model."""
 
@@ -256,7 +279,7 @@ class IborCapFloor:
         fwd = libor_curve.fwd_rate(caplet_start_dt, caplet_end_dt, self.accrual_dc_type)
 
         k = self.strike_rate
-        df = libor_curve.df(caplet_end_dt)
+        df = self._df_to_value_dt(value_dt, caplet_end_dt, libor_curve)
 
         if k == 0.0 and not isinstance(model, (Bachelier, NormalSABR)):
             k = 1e-10
@@ -308,14 +331,19 @@ class IborCapFloor:
             notional_adj = 1.0 + self.strike_rate * alpha
             face_amount = 1.0
 
-            if getattr(libor_curve, "_interp_type", None) == InterpTypes.FLAT_FWD_RATES:
+            if (
+                getattr(libor_curve, "_interp_type", None) == InterpTypes.FLAT_FWD_RATES
+                and libor_curve.anchor_dt == value_dt
+            ):
                 df_times, df_values = libor_curve._times, libor_curve._dfs
             else:
                 # The ZCB pricer interpolates flat-forward; make both
-                # required discounts from the supplied curve knots.
+                # required discounts from the supplied curve knots. Its times
+                # start at the valuation date, those of the curve at its anchor.
                 if t_exp > 0.0:
+                    df_start = self._df_to_value_dt(value_dt, caplet_start_dt, libor_curve)
                     df_times = np.array([0.0, t_exp, t_mat])
-                    df_values = np.array([1.0, libor_curve.df(caplet_start_dt), df])
+                    df_values = np.array([1.0, df_start, df])
                 else:
                     df_times = np.array([0.0, t_mat])
                     df_values = np.array([1.0, df])

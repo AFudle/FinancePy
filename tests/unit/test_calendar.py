@@ -196,6 +196,27 @@ def test_us_government_securities_new_year_on_saturday():
     assert cal.add_business_days(Date(30, 12, 2021), 1) == Date(31, 12, 2021)
 
 
+def test_us_government_securities_veterans_day_on_saturday():
+    cal = Calendar(CalendarTypes.US_GOVERNMENT_SECURITIES)
+
+    # When 11 November is a Saturday the market is open on the Friday before.
+    # The New York Fed published SOFR for 10 November 2023
+    for dt in [Date(10, 11, 2017), Date(10, 11, 2023), Date(10, 11, 2028)]:
+        assert not cal.is_holiday(dt), dt
+        assert cal.is_business_day(dt), dt
+
+    # On a weekday it is a holiday, and a Sunday is observed on Monday
+    assert cal.is_holiday(Date(11, 11, 2022))
+    assert cal.is_holiday(Date(12, 11, 2018))
+
+
+def test_us_government_securities_day_of_mourning_2018():
+    cal = Calendar(CalendarTypes.US_GOVERNMENT_SECURITIES)
+
+    assert cal.is_holiday(Date(5, 12, 2018))
+    assert cal.add_business_days(Date(4, 12, 2018), 1) == Date(6, 12, 2018)
+
+
 def test_us_new_year_on_saturday():
     cal = Calendar(CalendarTypes.UNITED_STATES)
 
@@ -260,6 +281,22 @@ def test_toronto_new_year_on_saturday_observed_on_monday():
         assert cal.is_holiday(Date(3, 1, y)), y
 
 
+def test_toronto_weekend_holidays_observed_on_monday():
+    cal = Calendar(CalendarTypes.TORONTO)
+
+    # 30 September and 11 November fall on a Saturday in 2023 and on a
+    # Sunday in 2029
+    for dt in [Date(2, 10, 2023), Date(13, 11, 2023), Date(1, 10, 2029), Date(12, 11, 2029)]:
+        assert cal.is_holiday(dt), dt
+
+    # On a weekday the next day is a business day
+    for dt in [Date(1, 10, 2024), Date(12, 11, 2024)]:
+        assert cal.is_business_day(dt), dt
+
+    # The day was first observed in 2021
+    assert cal.is_business_day(Date(2, 10, 2017))
+
+
 def test_canada_boxing_day_observed():
     cal = Calendar(CalendarTypes.CANADA)
 
@@ -285,6 +322,29 @@ def test_canada_boxing_day_observed():
 
     assert cal.add_business_days(Date(23, 12, 2022), 1) == Date(28, 12, 2022)
     assert cal.add_business_days(Date(24, 12, 2026), 1) == Date(29, 12, 2026)
+
+
+@pytest.mark.parametrize("calendar_type", [CalendarTypes.CANADA, CalendarTypes.TORONTO])
+def test_canada_national_day_for_truth_and_reconciliation(calendar_type):
+    cal = Calendar(calendar_type)
+
+    for y in [2021, 2022, 2024, 2025, 2026, 2027]:
+        assert cal.is_holiday(Date(30, 9, y)), y
+        assert not cal.is_holiday(Date(1, 10, y)), y
+
+    # 30 September falls on a Saturday in 2023 and on a Sunday in 2029, so
+    # the banks close on the Monday after it
+    assert cal.is_holiday(Date(2, 10, 2023))
+    assert cal.is_business_day(Date(3, 10, 2023))
+    assert cal.is_holiday(Date(1, 10, 2029))
+    assert cal.is_business_day(Date(2, 10, 2029))
+
+    assert cal.adjust(Date(30, 9, 2026), BusDayAdjustTypes.FOLLOWING) == Date(1, 10, 2026)
+    assert cal.add_business_days(Date(29, 9, 2023), 1) == Date(3, 10, 2023)
+
+    # It was a working day before 2021
+    assert cal.is_business_day(Date(30, 9, 2020))
+    assert cal.is_business_day(Date(1, 10, 2018))
 
 
 def test_italy_st_francis_national_holiday_from_2026():
@@ -324,6 +384,102 @@ def test_japan_holiday_rules_before_2007():
 
     # The 2007 rule is unchanged: 3 May 2026 is a Sunday, so 6 May is off
     assert not cal.is_business_day(Date(6, 5, 2026))
+
+
+def test_sweden_whit_monday_before_2005():
+    cal = Calendar(CalendarTypes.SWEDEN)
+
+    # Until 2004 Whit Monday was a public holiday and 6 June was not
+    assert not cal.is_business_day(Date(31, 5, 2004))
+    assert cal.is_business_day(Date(6, 6, 2002))
+
+    # From 2005 National Day replaced Whit Monday
+    assert not cal.is_business_day(Date(6, 6, 2005))
+    assert cal.is_business_day(Date(16, 5, 2005))
+
+
+def test_germany_holidays_that_are_no_longer_annual():
+    cal = Calendar(CalendarTypes.GERMANY)
+
+    # Repentance Day was a national holiday until 1994
+    assert not cal.is_business_day(Date(20, 11, 1991))
+    assert not cal.is_business_day(Date(16, 11, 1994))
+    assert cal.is_business_day(Date(17, 11, 1994))
+    assert cal.is_business_day(Date(22, 11, 1995))
+
+    # Reformation Day was a national holiday in 2017 only
+    assert not cal.is_business_day(Date(31, 10, 2017))
+    assert cal.is_business_day(Date(31, 10, 2016))
+    assert cal.is_business_day(Date(31, 10, 2018))
+
+
+def test_italy_unification_anniversary():
+    cal = Calendar(CalendarTypes.ITALY)
+
+    assert not cal.is_business_day(Date(17, 3, 2011))
+    assert cal.is_business_day(Date(17, 3, 2010))
+    assert cal.is_business_day(Date(19, 3, 2012))
+
+
+def test_hong_kong_2025_holidays():
+    cal = Calendar(CalendarTypes.HONG_KONG)
+
+    # Gazetted 2025 general holidays that fall on weekdays
+    for dt in [
+        Date(29, 1, 2025),
+        Date(30, 1, 2025),
+        Date(31, 1, 2025),
+        Date(4, 4, 2025),
+        Date(5, 5, 2025),
+        Date(7, 10, 2025),
+        Date(29, 10, 2025),
+        Date(26, 12, 2025),
+    ]:
+        assert not cal.is_business_day(dt), dt
+
+
+@pytest.mark.parametrize(
+    "calendar_type, holidays",
+    [
+        # Lunar New Year 2015, victory anniversary 2015, substitute days 2020 and 2022,
+        # Mid-Autumn 2023, Chung Yeung 2024
+        (
+            CalendarTypes.HONG_KONG,
+            [(19, 2, 2015), (3, 9, 2015), (28, 1, 2020), (26, 12, 2022), (27, 12, 2022),
+             (2, 10, 2023), (11, 10, 2024)],
+        ),
+        # Chinese New Year 2015, SG50 2015, Polling Day 2020, Deepavali 2021,
+        # Hari Raya Haji 2023, Vesak Day 2024
+        (
+            CalendarTypes.SINGAPORE,
+            [(19, 2, 2015), (7, 8, 2015), (10, 7, 2020), (4, 11, 2021), (29, 6, 2023),
+             (22, 5, 2024)],
+        ),
+    ],
+)
+def test_asian_moving_holidays_before_2025(calendar_type, holidays):
+    cal = Calendar(calendar_type)
+
+    for d, m, y in holidays:
+        assert not cal.is_business_day(Date(d, m, y)), (d, m, y)
+
+
+@pytest.mark.parametrize(
+    "calendar_type, expected",
+    [(CalendarTypes.HONG_KONG, 247), (CalendarTypes.SINGAPORE, 252)],
+)
+def test_asian_business_days_in_2024(calendar_type, expected):
+    cal = Calendar(calendar_type)
+    start_dt = Date(1, 1, 2024)
+    days = [start_dt.add_days(i) for i in range(366)]
+    assert sum(cal.is_business_day(dt) for dt in days) == expected
+
+
+@pytest.mark.parametrize(
+    "calendar_type", [CalendarTypes.HONG_KONG, CalendarTypes.SINGAPORE]
+)
+def test_is_holiday_returns_false_on_working_days(calendar_type):
+    assert Calendar(calendar_type).is_holiday(Date(15, 7, 2026)) is False
 
 
 @pytest.mark.parametrize(

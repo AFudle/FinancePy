@@ -8,6 +8,7 @@ import numpy as np
 
 from ..utils.global_types import OptionTypes
 from ..models.finite_difference import option_payoff
+from ..models.sobol import get_gaussian_sobol
 
 # This is a first implementation of American Monte Carlo using the method of
 # Longstaff and Schwartz. Work is needed to add laguerre Polynomials and
@@ -48,7 +49,7 @@ def equity_lsmc(
     seed,  # Unused
 ):
 
-    np.random.seed(seed)
+    rng = np.random.default_rng(seed)
 
     num_steps = int(num_steps_per_year * time_to_expiry)
     num_steps = max(num_steps, 1)
@@ -68,8 +69,14 @@ def equity_lsmc(
     st = np.zeros((num_times, num_paths))
     st[0] = spot_price
 
-    gp = np.random.standard_normal((half_num_paths, num_times - 1))
-    g = np.concatenate((gp, -gp))
+    if use_sobol:
+        # A Sobol sequence is already low discrepancy, so the antithetic pairing
+        # used for the pseudo random draws would only repeat the same points
+        # reflected.
+        g = get_gaussian_sobol(num_paths, num_times - 1)
+    else:
+        gp = rng.standard_normal((half_num_paths, num_times - 1))
+        g = np.concatenate((gp, -gp))
 
     for it in range(1, num_times):
         st[it] = st[it - 1] * np.exp(mu * dt + sigma * g[:, it - 1] * rootdt)

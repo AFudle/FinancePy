@@ -44,9 +44,6 @@ class LHPlusModel:
     def prob_loss_gt_k(self, k: float) -> float:
         """Returns P(L>K) where L is the portfolio loss given by model."""
 
-        if k < (1.0 - self._r0) * self._h0:
-            raise FinError("Function does not work when K<(1-R0)H0")
-
         c = NormSInv(self._p)
         c0 = NormSInv(self._p0)
         arga = k / (1.0 - self._r) / self._h
@@ -80,6 +77,9 @@ class LHPlusModel:
     ####################################################################################
 
     def exp_min_lk_integral(self, k: float, dk: float) -> float:
+
+        if k == 0.0:
+            return 0.0
 
         k0 = 0.0
         num_steps = int(k / dk)

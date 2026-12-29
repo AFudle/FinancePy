@@ -4,6 +4,7 @@
 
 from ...products.bonds.bond import Bond, YTMCalcType
 from ...utils.date import Date
+from ...utils.day_count import DayCountTypes
 from ...utils.error import FinError
 from ...utils.helpers import label_to_string, check_argument_types
 
@@ -56,7 +57,8 @@ class BondFuture:
         contract_size : int
             Contract size in currency units.
         cpn : float
-            Standard coupon rate of the contract (percent).
+            Standard coupon rate of the contract, as a percentage such as
+            6.0 or as a decimal such as 0.06.
         monthly_rounding : bool
             CME rounds the time to maturity down to whole months for the 2, 3
             and 5 year note contracts (ZT, Z3N and ZF) and to whole quarters
@@ -69,6 +71,13 @@ class BondFuture:
         self.first_delivery_dt = first_delivery_dt  # This is the IMM date
         self.last_delivery_dt = last_delivery_dt
         self.contract_size = contract_size
+
+        # The conversion factor prices a bond off a yield, which the bond
+        # classes take as a decimal, while a contract coupon is quoted as a
+        # percentage. Accept both forms.
+        if cpn >= 1.0:
+            cpn = cpn / 100.0
+
         self.cpn = cpn
         self.monthly_rounding = monthly_rounding
 
@@ -123,7 +132,7 @@ class BondFuture:
             new_mat,
             bond.cpn,  # coupon must be that of actual bond
             bond.freq_type,
-            bond.accrual_dc_type,
+            DayCountTypes.THIRTY_360_BOND,  # CME counts whole months
             ex_div_days,
         )
 

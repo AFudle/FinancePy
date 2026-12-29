@@ -2,6 +2,10 @@
 Standard graph formatting for FinancePy examples.
 """
 
+import re
+import shutil
+import subprocess
+
 import matplotlib as mpl
 from cycler import cycler
 
@@ -29,8 +33,46 @@ LINESTYLES = [
 PLOT_CYCLER = cycler(color=COLORS) + cycler(linestyle=LINESTYLES)
 
 
+# What matplotlib needs to draw text with LaTeX in this style. It loads the first
+# three packages itself and the others are in the preamble below.
+LATEX_PROGRAMS = ("latex", "dvipng", "kpsewhich")
+LATEX_PACKAGES = (
+    "type1cm.sty",
+    "type1ec.sty",
+    "underscore.sty",
+    "bera.sty",
+    "amsmath.sty",
+    "amssymb.sty",
+)
+
+
+def _latex_is_installed():
+    """Check that LaTeX is there with the programs and packages a plot needs."""
+    if not all(shutil.which(name) for name in LATEX_PROGRAMS):
+        return False
+
+    # kpsewhich is part of LaTeX and fails if one of the packages is missing
+    search = subprocess.run(["kpsewhich", *LATEX_PACKAGES], capture_output=True)
+    return search.returncode == 0
+
+
+def percent_label(label):
+    """Escape the percent signs of a plot label if LaTeX draws the text.
+
+    A percent sign starts a comment in LaTeX, so the rest of the label is lost.
+    """
+    if mpl.rcParams["text.usetex"]:
+        return re.sub(r"(?<!\\)%", r"\\%", label)
+    return label
+
+
 def set_plot_style():
-    """Apply the standard FinancePy plotting style."""
+    """Apply the standard FinancePy plotting style.
+
+    The text is drawn with LaTeX if everything it needs is installed. This runs
+    when FinancePy is imported, so without the check every plot of the user would
+    fail on a machine that doesn't have LaTeX or misses one of the packages.
+    """
 
     mpl.rcParams.update(
         {
@@ -40,7 +82,7 @@ def set_plot_style():
             #            "font.serif": ["Computer Modern Roman"],
 
             # Typography
-            "text.usetex": True,
+            "text.usetex": _latex_is_installed(),
             "font.family": "serif",
             "text.latex.preamble": r"""
                 \usepackage[T1]{fontenc}

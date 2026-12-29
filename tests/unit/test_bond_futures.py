@@ -118,15 +118,13 @@ def test_conversion_factor_monthly_rounding():
     d = 0.04 / 0.06 * (1.0 - c)
     assert quarterly.conversion_factor(bond) == round(c + d, 4)
 
-    # CME formula with n = 4 and z = 2, so v = 2. The hypothetical bond accrues
-    # by actual days rather than whole months, which can move the fourth decimal
-    # place, as it already does for the quarterly contracts when z is 3 or 9
+    # CME formula with n = 4 and z = 2, so v = 2
     a = 1.0 / 1.03 ** (2 / 6)
     b = 0.04 / 2 * (6 - 2) / 6
     expected = a * (0.04 / 2 + c + d) - b
 
     assert round(expected, 4) == 0.9272
-    assert monthly.conversion_factor(bond) == pytest.approx(expected, abs=1.5e-4)
+    assert monthly.conversion_factor(bond) == round(expected, 4)
     assert monthly.conversion_factor(bond) != quarterly.conversion_factor(bond)
 
 
@@ -345,3 +343,78 @@ def test_implied_repo_inverts_forward_price_around_ex_dividend_dates(
     )
 
     assert implied == pytest.approx(repo_rate, abs=1e-12, rel=0.0)
+
+########################################################################################
+
+
+def test_contract_coupon_accepts_a_percentage_or_a_decimal():
+    """The contract coupon is quoted as a percentage but used as a yield.
+
+    A conversion factor is the clean price of the deliverable at a yield equal
+    to the contract coupon, and the bond classes take that yield as a decimal.
+    A coupon of 6.0 used to reach the yield validation and raise, so the same
+    contract could only be built by passing 0.06.
+    """
+
+    bond = Bond(
+        Date(15, 2, 2017),
+        Date(15, 2, 2037),
+        0.06,
+        FrequencyTypes.SEMI_ANNUAL,
+        DayCountTypes.ACT_ACT_ICMA,
+    )
+
+    as_percentage = BondFuture("TY", Date(1, 3, 2027), Date(30, 6, 2027), 100000, 6.0)
+    as_decimal = BondFuture("TY", Date(1, 3, 2027), Date(30, 6, 2027), 100000, 0.06)
+
+    # A deliverable with the notional coupon prices at par, so the factor is one
+    # up to the rounding of the maturity to whole quarters.
+    assert as_percentage.conversion_factor(bond) == pytest.approx(0.9999, abs=1e-4)
+    assert as_percentage.conversion_factor(bond) == as_decimal.conversion_factor(bond)
+
+
+########################################################################################
+
+
+@pytest.mark.parametrize(
+    "cpn,maturity_dt,published",
+    [
+        (0.01625, Date(15, 11, 2022), 0.6867),
+        (0.01625, Date(15, 8, 2022), 0.6928),
+        (0.02125, Date(15, 8, 2021), 0.7507),
+        (0.03125, Date(15, 5, 2021), 0.8194),
+        (0.02625, Date(15, 8, 2020), 0.8039),
+        (0.03625, Date(15, 2, 2020), 0.8697),
+        (0.01125, Date(31, 12, 2019), 0.7326),
+        (0.03375, Date(15, 11, 2019), 0.8604),
+    ],
+)
+def test_conversion_factor_published_by_cme(cpn, maturity_dt, published):
+    """Factors for the March 2013 10-year contract, from Table 2 of CME Group,
+    Understanding Treasury Futures (2013)."""
+
+    future = BondFuture("TYH3", Date(1, 3, 2013), Date(28, 3, 2013), 100000, 0.06)
+    bond = Bond(Date(15, 2, 2009), maturity_dt, cpn, freq, basis)
+
+    assert future.conversion_factor(bond) == published
+
+
+@pytest.mark.parametrize("months", range(1, 12))
+def test_conversion_factor_counts_whole_months(months):
+    """The CME formula splits the coupon by whole months, v / 6, for the 2, 3
+    and 5 year contracts, whatever the number of days in those months."""
+
+    cpn = 0.01125
+    first_dt = Date(1, 3, 2026)
+    future = BondFuture("ZFH6", first_dt, Date(31, 3, 2026), 100000, 0.06, True)
+    maturity_dt = first_dt.add_months(48 + months).add_days(14)
+    bond = Bond(Date(15, 2, 2020), maturity_dt, cpn, freq, basis)
+
+    # CME formula with n = 4 and z = months
+    v = months if months < 7 else months - 6
+    a = 1.0 / 1.03 ** (v / 6)
+    b = cpn / 2 * (6 - v) / 6
+    c = 1.0 / 1.03 ** (8 if months < 7 else 9)
+    d = cpn / 0.06 * (1.0 - c)
+
+    assert future.conversion_factor(bond) == round(a * (cpn / 2 + c + d) - b, 4)

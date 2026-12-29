@@ -1,5 +1,7 @@
 # Copyright (C) 2018, 2019, 2020 Dominic O'Kane
 
+import pytest
+
 from financepy.models.hw_tree import HWTree
 from financepy.models.sabr_shifted import SABRShifted
 from financepy.models.sabr import SABR
@@ -8,9 +10,11 @@ from financepy.models.bachelier import Bachelier
 from financepy.models.black import Black
 from financepy.utils.global_types import SwapTypes
 from financepy.utils.date import Date
-from financepy.utils.day_count import DayCountTypes
+from financepy.utils.day_count import DayCount, DayCountTypes
 from financepy.utils.frequency import FrequencyTypes
 from financepy.market.curves.ibor_single_curve import IborSingleCurve
+from financepy.market.curves.flat_discount_curve import FlatDiscountCurve
+from financepy.utils.error import FinError
 from financepy.products.rates.ibor_deposit import IborDeposit
 from financepy.products.rates.ibor_swap import IborSwap
 from financepy.products.rates.ibor_cap_floor import IborCapFloor
@@ -181,3 +185,80 @@ def test_floor():
     assert round(cvalue4, 0) == 29258
     assert round(cvalue5, 0) == 80997
     assert round(cvalue6, 0) == 29258
+
+
+@pytest.mark.parametrize(
+    "model",
+    [BlackShifted(0.25, 0.02), SABRShifted(0.013, 0.5, 0.5, 0.5, 0.02)],
+    ids=["black_shifted", "sabr_shifted"],
+)
+def test_shifted_models_value_negative_strike(model):
+    # Cap minus floor must equal the strip of forward payoffs fwd - k
+    k = -0.005
+    cap = IborCapFloor(start_dt, maturity_dt, CapFloorTypes.CAP, k)
+    floor = IborCapFloor(start_dt, maturity_dt, CapFloorTypes.FLOOR, k)
+    cap_minus_floor = cap.value(value_dt, libor_curve, model) - floor.value(
+        value_dt, libor_curve, model
+    )
+
+    dc = DayCount(cap.accrual_dc_type)
+    dts = cap.caplet_floorlet_dates
+    strip = sum(
+        libor_curve.df(e)
+        * dc.year_frac(s, e)[0]
+        * (libor_curve.fwd_rate(s, e, cap.accrual_dc_type) - k)
+        for s, e in zip(dts[:-1], dts[1:])
+    )
+    assert cap_minus_floor == pytest.approx(strip * cap.notional, rel=1e-9)
+
+########################################################################################
+
+
+def test_mid_period_valuation_asks_for_the_last_fixing():
+    """A cap valued inside an accrual period needs the rate that already fixed.
+
+    The caplet that has started fixing is priced from the rate fixed at its
+    start, which a curve anchored on the valuation date cannot supply, so the
+    error should say what to pass rather than coming from inside the curve.
+    """
+
+    start_dt = Date(1, 1, 2026)
+    maturity_dt = Date(1, 1, 2031)
+    value_dt = Date(15, 12, 2027)
+    curve = FlatDiscountCurve(value_dt, 0.03)
+
+    cap = IborCapFloor(
+        start_dt,
+        maturity_dt,
+        CapFloorTypes.CAP,
+        0.03,
+        freq_type=FrequencyTypes.SEMI_ANNUAL,
+        accrual_dc_type=DayCountTypes.ACT_360,
+    )
+
+    with pytest.raises(FinError, match="Pass last_fixing"):
+        cap.value(value_dt, curve, Black(0.20))
+
+    # A valuation date on a fixing date is priced from the curve as before.
+    for fixing_dt, expected in (
+        (Date(1, 1, 2026), 14489.38),
+        (Date(1, 7, 2026), 12346.69),
+        (Date(3, 1, 2028), 6468.80),
+        (Date(1, 1, 2030), 787.45),
+    ):
+        fixing_curve = FlatDiscountCurve(fixing_dt, 0.03)
+        assert cap.value(fixing_dt, fixing_curve, Black(0.20)) == pytest.approx(
+            expected, abs=0.01
+        )
+
+    fixed_cap = IborCapFloor(
+        start_dt,
+        maturity_dt,
+        CapFloorTypes.CAP,
+        0.03,
+        last_fixing=0.031,
+        freq_type=FrequencyTypes.SEMI_ANNUAL,
+        accrual_dc_type=DayCountTypes.ACT_360,
+    )
+
+    assert fixed_cap.value(value_dt, curve, Black(0.20)) == pytest.approx(7334.32, abs=0.01)
