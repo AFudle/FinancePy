@@ -290,16 +290,9 @@ class ValuationLog:
         lines = []
 
         def table(headers, rows, show_header=True):
-            alignment = "".join(
-                "r" if rows and all(
-                    isinstance(row[i], Real) and not isinstance(row[i], bool)
-                    for row in rows
-                ) else "l"
-                for i in range(len(headers))
-            )
-
+        
             alignment = "c" * len(headers)
-
+        
             out = [
                 r"\begin{tabular}{" + alignment + "}",
                 r"\hline",

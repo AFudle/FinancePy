@@ -4,6 +4,7 @@
 
 from ...products.bonds.bond import Bond, YTMCalcType
 from ...utils.date import Date
+from ...utils.day_count import DayCountTypes
 from ...utils.error import FinError
 from ...utils.helpers import label_to_string, check_argument_types
 
@@ -131,7 +132,7 @@ class BondFuture:
             new_mat,
             bond.cpn,  # coupon must be that of actual bond
             bond.freq_type,
-            bond.accrual_dc_type,
+            DayCountTypes.THIRTY_360_BOND,  # CME counts whole months
             ex_div_days,
         )
 

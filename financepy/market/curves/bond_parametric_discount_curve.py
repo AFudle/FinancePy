@@ -14,6 +14,7 @@ from ...utils.day_count import DayCountTypes
 from ...utils.math import scale
 from ...utils.helpers import label_to_string
 from ...utils.helpers import times_from_dates
+from ...utils.plot_style import percent_label
 
 from ...market.curves.discount_curve import DiscountCurve
 
@@ -306,9 +307,13 @@ class BondParametricDiscountCurve(DiscountCurve):
                 bond.cpn_dts, bond.payment_dts, bond.flow_amounts
             ):
 
-                if pmt_dt > self.anchor_dt:
+                if bond._is_owed(cpn_dt, self.anchor_dt):  # pylint: disable=protected-access
 
                     amt = flow
+
+                    # Exclude the next coupon if trading ex-dividend
+                    if cpn_dt == bond._ncd and self.anchor_dt > bond.ex_div_dt:  # pylint: disable=protected-access
+                        amt = 0.0
 
                     if pmt_dt == bond.payment_dts[-1]:
                         amt += bond.par / 100.0
@@ -440,7 +445,7 @@ class BondParametricDiscountCurve(DiscountCurve):
         plt.title(title)
 
         plt.xlabel("Time to maturity")
-        plt.ylabel("Yield (%)")
+        plt.ylabel(percent_label("Yield (%)"))
 
         plt.plot(t, market_ytm, "o", label="Market YTM")
 
@@ -492,7 +497,7 @@ class BondParametricDiscountCurve(DiscountCurve):
         plt.title(title)
 
         plt.xlabel("Time to Maturity (years)")
-        plt.ylabel(ylabel)
+        plt.ylabel(percent_label(ylabel))
 
         t = self._times
 
@@ -516,7 +521,7 @@ class BondParametricDiscountCurve(DiscountCurve):
         plt.title(title)
 
         plt.xlabel("Time to Maturity (years)")
-        plt.ylabel(ylabel)
+        plt.ylabel(percent_label(ylabel))
 
         t = np.maximum(self._times, 1.0e-6)
 
