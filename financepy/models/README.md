@@ -50,6 +50,7 @@ There are two main short rate models.
 * G2PlusPlus fits the initial discount curve with two correlated Gaussian short-rate factors. It provides exact conditional factor moments, zero-coupon bond prices given the two factors, and European call and put prices on zero-coupon bonds. It uses the supplied curve directly through df_t and does not require a lattice or numerical forward-rate derivatives.
 * BKTree is a short rate model in which the log of the short rate follows a mean-reverting normal process. It refits the interest rate term structure. It is implemented as a trinomial tree and allows valuation of European and American-style rate-based options.
 * HWTree is a short rate model in which the short rate follows a mean-reverting normal process. It fits the interest rate term structure. It is implemented as a trinomial tree and allows valuation of European and American-style rate-based options. It also implements Jamshidian's decomposition of the bond option for European options.
+* bermudan_swaption_lsmc values Bermudan swaptions in the G2PlusPlus model by the least squares Monte Carlo of Longstaff and Schwartz.
 
 # Credit Models
 * GaussianCopula1F is a Gaussian copula one-factor model. This class includes functions that calculate the portfolio loss distribution. This is numerical but deterministic.
