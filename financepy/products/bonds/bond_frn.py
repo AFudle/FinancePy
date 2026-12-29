@@ -340,12 +340,14 @@ class BondFRN:
         next Ibor payment which has reset is entered, so to is the current
         Ibor rate from settlement to the next coupon date (NCD). Finally, there
         is the level of subsequent future Ibor payments and the discount
-        margin."""
+        margin. This is defined as 1/P partial 2 P / partial DM 2, so it is the
+        credit convexity that pairs with the credit duration, and not the rate
+        convexity obtained by bumping the Ibor fixing."""
 
-        dy = 0.0001
+        dy = 0.0001  # 1 basis point
 
         p0 = self.dirty_price_from_dm(
-            settle_dt, next_cpn, current_ibor - dy, future_ibor, dm
+            settle_dt, next_cpn, current_ibor, future_ibor, dm - dy
         )
 
         p1 = self.dirty_price_from_dm(
@@ -353,7 +355,7 @@ class BondFRN:
         )
 
         p2 = self.dirty_price_from_dm(
-            settle_dt, next_cpn, current_ibor + dy, future_ibor, dm
+            settle_dt, next_cpn, current_ibor, future_ibor, dm + dy
         )
 
         conv = ((p2 + p0) - 2.0 * p1) / dy / dy / p1
