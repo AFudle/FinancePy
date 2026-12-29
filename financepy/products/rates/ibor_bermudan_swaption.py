@@ -226,8 +226,13 @@ class IborBermudanSwaption:
         The exercise rule is estimated on num_paths paths with polynomials up
         to poly_degree in the two factors, and the value on as many new paths.
         The rule is not quite the best one, so the expected value is slightly
-        below the true value. The standard error is that of the antithetic
-        pairs and does not include this difference."""
+        below the true value. The degree is lower at dates with few paths on
+        which exercise pays.
+
+        The standard error is that of the antithetic pairs for the estimated
+        rule. It includes neither this difference nor the variability of the
+        rule from the paths it is estimated on, so values for different seeds
+        can vary by slightly more."""
 
         if not isinstance(model, G2PlusPlus):
             raise FinError("The Monte Carlo valuation needs the G2PlusPlus model.")
@@ -247,6 +252,7 @@ class IborBermudanSwaption:
         fixed_leg = self.underlying_swap.fixed_leg
         cpn_dts = [dt for dt in fixed_leg.payment_dts if dt > self.exercise_dt]
         dfs = np.array([discount_curve.df(dt) for dt in [self.exercise_dt] + cpn_dts])
+        dfs /= discount_curve.df(value_dt)
 
         # Nothing is left to exercise into on the last payment date
         num_exercises = 1 if self.exercise_type == ExerciseTypes.EUROPEAN else len(cpn_dts)

@@ -4,6 +4,9 @@ import numpy as np
 
 from .g2pp import G2PlusPlus, _b
 
+# With fewer paths than this for each coefficient the regression follows the noise
+_MIN_PATHS_PER_COEFF = 20
+
 ########################################################################################
 
 
@@ -13,6 +16,19 @@ def _polynomials(x: np.ndarray, y: np.ndarray, degree: int) -> np.ndarray:
     return np.stack(
         [x**i * y**j for i in range(degree + 1) for j in range(degree + 1 - i)], axis=-1
     )
+
+
+########################################################################################
+
+
+def _regression_degree(num_fit_paths: int, max_degree: int) -> int:
+    """The highest degree, up to max_degree, with enough paths for each of the
+    (degree + 1) * (degree + 2) / 2 coefficients. Degree zero is the mean."""
+
+    degree = max_degree
+    while degree > 0 and num_fit_paths < _MIN_PATHS_PER_COEFF * (degree + 1) * (degree + 2) / 2:
+        degree -= 1
+    return degree
 
 
 ########################################################################################
@@ -86,10 +102,11 @@ def bermudan_swaption_lsmc(
     discretisation error.
 
     The continuation value is regressed on the polynomials in the two factors up
-    to poly_degree, on the paths where exercise pays. The rule this gives is
-    then applied to a second set of paths, independent of the first, and only
-    these are used for the value. Any rule is worth at most as much as the best
-    one, so the expected value of the result is not above the true value."""
+    to poly_degree, on the paths where exercise pays. If there are few of them
+    then the degree is lower. The rule this gives is then applied to a second set
+    of paths, independent of the first, and only these are used for the value.
+    Any rule is worth at most as much as the best one, so the expected value of
+    the result is not above the true value."""
 
     num_times = len(exercise_times)
     half_num_paths = (num_paths + 1) // 2
@@ -137,8 +154,11 @@ def bermudan_swaption_lsmc(
         if not np.any(fit):
             continue
 
-        scale_x, scale_y = max(np.std(x), 1e-12), max(np.std(y), 1e-12)
-        basis = _polynomials(x[in_the_money] / scale_x, y[in_the_money] / scale_y, poly_degree)
+        # The scales are those of the model. A scale from the paths would let the
+        # paths used for the value change a regression that is not of full rank.
+        scale_x, scale_y = np.maximum(np.sqrt(np.diag(cov)), 1e-12)
+        degree = _regression_degree(np.count_nonzero(fit), poly_degree)
+        basis = _polynomials(x[in_the_money] / scale_x, y[in_the_money] / scale_y, degree)
         coeffs = np.linalg.lstsq(basis[rule_paths[in_the_money]], cash[fit], rcond=None)[0]
 
         cash[in_the_money] = np.where(
