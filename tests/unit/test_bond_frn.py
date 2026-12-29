@@ -330,3 +330,38 @@ def test_bond_frn_act_365l_quarterly_uses_freq_and_ref_date():
     expected_dp = 100.0 * (0.05 * alpha_1 * df_1 + (1.0 + 0.04 * alpha_2) * df_2)
     dp = bond.dirty_price_from_dm(settle_dt, 0.05, 0.04, 0.04, 0.02)
     assert np.isclose(dp, expected_dp, rtol=1e-12, atol=1e-12)
+
+
+########################################################################################
+
+
+def test_bond_frn_month_end_maturity_keeps_month_end_coupons():
+    """The US Treasury 2-year FRN 91282CMX6, dated 30 April 2025 and due 30
+    April 2027, pays on month ends. Its Treasury daily index starts a new
+    interest period on 31 July 2025, not on 30 July:
+    https://fiscaldata.treasury.gov/datasets/frn-daily-indexes/"""
+
+    bond = BondFRN(
+        Date(30, 4, 2025),
+        Date(30, 4, 2027),
+        0.0016,
+        FrequencyTypes.QUARTERLY,
+        DayCountTypes.ACT_360,
+    )
+
+    assert bond.cpn_dts == [
+        Date(30, 4, 2025),
+        Date(31, 7, 2025),
+        Date(31, 10, 2025),
+        Date(31, 1, 2026),
+        Date(30, 4, 2026),
+        Date(31, 7, 2026),
+        Date(31, 10, 2026),
+        Date(31, 1, 2027),
+        Date(30, 4, 2027),
+    ]
+
+    # One day of interest on 1 August 2025. At that day's rate of 4.445935706%
+    # the Treasury publishes 0.012349821 per 100.
+    accrued = bond.accrued_interest(Date(1, 8, 2025), 0.04445935706) * 100.0
+    assert np.isclose(accrued, 0.012349821, rtol=0.0, atol=1e-9)
