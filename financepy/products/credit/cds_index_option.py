@@ -121,7 +121,8 @@ class CDSIndexOption:
 
         #        t_exp = (self.expiry_dt - value_dt) / G_DAYS_IN_YEAR
         df = libor_curve.df(self.expiry_dt)
-        q_expiry_index = index_curve.survival_prob(t_exp)
+        # Computes survival from value_dt to expiry
+        q_expiry_index = index_curve.survival_prob(self.expiry_dt) / index_curve.survival_prob(value_dt)
 
         cds = self._cds(value_dt, k)
         strike_curve = CDSCurve(value_dt, [cds], libor_curve, index_recovery)

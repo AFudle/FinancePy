@@ -189,8 +189,10 @@ class CDSOption:
 
         if self.knockout_flag is False and self.is_payer is True:
 
-            df = issuer_curve.libor_curve.df_t(t_exp)
-            q = issuer_curve.survival_prob(t_exp)
+            # Computes discounting and survival from value_dt to expiry
+            libor_curve = issuer_curve.libor_curve
+            df = libor_curve.df(self.expiry_dt) / libor_curve.df(value_dt)
+            q = issuer_curve.survival_prob(self.expiry_dt) / issuer_curve.survival_prob(value_dt)
             recovery = issuer_curve.recovery_rate
 
             front_end_protection = df * (1.0 - q) * (1.0 - recovery)
