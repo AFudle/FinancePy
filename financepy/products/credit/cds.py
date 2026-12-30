@@ -1238,6 +1238,10 @@ class CDS:
         """We only print payments after the current valuation date"""
         num_flows = len(self.payment_dts)
 
+        # Computes discounting and survival from value_dt
+        df0 = issuer_curve.df(value_dt)
+        q0 = issuer_curve.survival_prob(value_dt)
+
         print(
             "PAYMENT_DT      YEAR_FRAC      PAYMENT           DF       SURV_PROB      NPV"
         )
@@ -1248,9 +1252,9 @@ class CDS:
             if dt > value_dt:
                 acc_factor = self.accrual_factors[it]
                 flow = self.flows[it]
-                z = issuer_curve.df(dt)
+                z = issuer_curve.df(dt) / df0
                 obs_dt = self.accrual_end_dts[it]
-                q = issuer_curve.survival_prob(obs_dt)
+                q = issuer_curve.survival_prob(obs_dt) / q0
                 print(
                     "%15s %10.6f %12.2f %12.6f %12.6f %12.2f"
                     % (dt, acc_factor, flow, z, q, flow * z * q)

@@ -21,7 +21,7 @@ from ...utils.helpers import times_from_dates
 from ...utils.date import Date
 from ...utils.helpers import label_to_string
 from ...utils.check_values import check_curve_dt
-from ...utils.global_vars import CLEAN
+from ...utils.global_vars import CLEAN, G_DAYS_IN_YEAR
 
 RPV01_INDEX = 1
 
@@ -122,7 +122,10 @@ class CDSIndexOption:
         #        t_exp = (self.expiry_dt - value_dt) / G_DAYS_IN_YEAR
         df = libor_curve.df(self.expiry_dt)
         # Computes survival from value_dt to expiry
-        q_expiry_index = index_curve.survival_prob(self.expiry_dt) / index_curve.survival_prob(value_dt)
+        # The CDS legs read survival at days / G_DAYS_IN_YEAR for every curve day count
+        t0 = (value_dt - index_curve.anchor_dt) / G_DAYS_IN_YEAR
+        t1 = (self.expiry_dt - index_curve.anchor_dt) / G_DAYS_IN_YEAR
+        q_expiry_index = index_curve.survival_prob(t1) / index_curve.survival_prob(t0)
 
         cds = self._cds(value_dt, k)
         strike_curve = CDSCurve(value_dt, [cds], libor_curve, index_recovery)

@@ -9,7 +9,7 @@ from ...utils.calendar import CalendarTypes
 from ...utils.calendar import BusDayAdjustTypes, DateGenRuleTypes
 from ...utils.day_count import DayCountTypes
 from ...utils.frequency import FrequencyTypes
-from ...utils.global_vars import ONE_MILLION, TO_BPS
+from ...utils.global_vars import G_DAYS_IN_YEAR, ONE_MILLION, TO_BPS
 from ...utils.math import normcdf
 from ...products.credit.cds import CDS
 from ...utils.helpers import check_argument_types
@@ -192,7 +192,10 @@ class CDSOption:
             # Computes discounting and survival from value_dt to expiry
             libor_curve = issuer_curve.libor_curve
             df = libor_curve.df(self.expiry_dt) / libor_curve.df(value_dt)
-            q = issuer_curve.survival_prob(self.expiry_dt) / issuer_curve.survival_prob(value_dt)
+            # The CDS legs read survival at days / G_DAYS_IN_YEAR for every curve day count
+            t0 = (value_dt - issuer_curve.anchor_dt) / G_DAYS_IN_YEAR
+            t1 = (self.expiry_dt - issuer_curve.anchor_dt) / G_DAYS_IN_YEAR
+            q = issuer_curve.survival_prob(t1) / issuer_curve.survival_prob(t0)
             recovery = issuer_curve.recovery_rate
 
             front_end_protection = df * (1.0 - q) * (1.0 - recovery)

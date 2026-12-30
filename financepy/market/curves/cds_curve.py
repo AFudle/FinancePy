@@ -248,7 +248,7 @@ class CDSCurve:
 
     ###########################################################################
 
-    def survival_nodes(self, value_dt: Date):
+    def survival_nodes(self, value_dt: Date) -> tuple[np.ndarray, np.ndarray]:
         """Times and survival probabilities of the curve for the kernels, which
         measure time as days / G_DAYS_IN_YEAR from the valuation date and
         interpolate with flat forward rates. If the curve starts before the
