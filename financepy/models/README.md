@@ -51,6 +51,7 @@ There are two main short rate models.
 * LMM is the lognormal Libor market model (BGM) in which each forward rate has a volatility that depends on the time left to its fixing and the correlation falls with the time between the fixings. It values caps and floors with Black's formula and European swaptions with Rebonato's approximation of the swap rate volatility, and can be calibrated to both with RatesModelCalibration.
 * BKTree is a short rate model in which the log of the short rate follows a mean-reverting normal process. It refits the interest rate term structure. It is implemented as a trinomial tree and allows valuation of European and American-style rate-based options.
 * HWTree is a short rate model in which the short rate follows a mean-reverting normal process. It fits the interest rate term structure. It is implemented as a trinomial tree and allows valuation of European and American-style rate-based options. It also implements Jamshidian's decomposition of the bond option for European options.
+* bermudan_swaption_lsmc values Bermudan swaptions in the G2PlusPlus model by the least squares Monte Carlo of Longstaff and Schwartz.
 
 # Credit Models
 * GaussianCopula1F is a Gaussian copula one-factor model. This class includes functions that calculate the portfolio loss distribution. This is numerical but deterministic.
