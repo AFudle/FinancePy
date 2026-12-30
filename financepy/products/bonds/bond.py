@@ -1528,7 +1528,8 @@ class Bond:
         bond_price = clean_price + accrued_amount
 
         def _bond_price_diff_from_z_spread(z_spr_try):
-            flat_curve = PWFONFDiscountCurve.flat_curve(settle_dt, z_spr_try)
+            # The two curves must start on the same date to be combined
+            flat_curve = PWFONFDiscountCurve.flat_curve(discount_curve.anchor_dt, z_spr_try)
             bumped_curve = CompositeDiscountCurve([discount_curve, flat_curve])
             curve_bond_price = self.dirty_price_from_discount_curve(settle_dt, bumped_curve)
             return curve_bond_price - bond_price
