@@ -21,7 +21,7 @@ def test_cds_option():
 
     volatility = 0.3
 
-    strike_result = [(100, 3.9947), (150, 1.5837), (200, 0.095), (300, 0.0)]
+    strike_result = [(100, 4.0008), (150, 1.5899), (200, 0.0963), (300, 0.0)]
 
     for strike, result in strike_result:
 

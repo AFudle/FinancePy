@@ -564,7 +564,8 @@ class CDS:
                 pay_accrued_on_default
             )
 
-        settlement_df = discount_curve.df(settle_dt)
+        # Computes discounting from value_dt to settle_dt
+        settlement_df = discount_curve.df(settle_dt) / discount_curve.df(value_dt)
 
         log_float("Settlement DF", settlement_df, 6, 3)
 
@@ -613,7 +614,8 @@ class CDS:
                 pay_accrued_on_default
             )
 
-        settlement_df = discount_curve.df(settle_dt)
+        # Computes discounting from value_dt to settle_dt
+        settlement_df = discount_curve.df(settle_dt) / discount_curve.df(value_dt)
 
         log_float("Settlement DF", settlement_df, 6, 3)
 
@@ -657,7 +659,9 @@ class CDS:
             recovery_rate,
         )
 
-        settlement_df = issuer_curve.libor_curve.df(settle_dt)
+        libor_curve = issuer_curve.libor_curve
+        # Computes discounting from value_dt to settle_dt
+        settlement_df = libor_curve.df(settle_dt) / libor_curve.df(value_dt)
 
         clean_pv = prot_pv - self.running_cpn * clean_rpv01 * self.notional
 
@@ -722,8 +726,12 @@ class CDS:
         t_eff = (eff_dt - value_dt) / G_DAYS_IN_YEAR
         t_mat = (self.maturity_dt - value_dt) / G_DAYS_IN_YEAR
 
-        # The kernels use flat forward rates and time in days / G_DAYS_IN_YEAR
-        df_times, df_values = issuer_curve.libor_curve.tree_dfs(max(t_mat, 0.0))
+        # Computes discounting and survival from value_dt, as arrays for the kernels.
+        # They use flat forward rates and time in days / G_DAYS_IN_YEAR
+        df_times, df_values = issuer_curve.libor_curve.tree_dfs(
+            max(t_mat, 0.0), value_dt
+        )
+        surv_times, surv_qs = issuer_curve.survival_nodes(value_dt)
 
         if cds_model == CDSModelTypes.OKANE_TURNBULL:
 
@@ -732,8 +740,8 @@ class CDS:
                 t_mat,
                 df_times,
                 df_values,
-                issuer_curve._times,
-                issuer_curve._qs,
+                surv_times,
+                surv_qs,
                 recovery_rate,
             )
 
@@ -744,8 +752,8 @@ class CDS:
                 t_mat,
                 df_times,
                 df_values,
-                issuer_curve._times,
-                issuer_curve._qs,
+                surv_times,
+                surv_qs,
                 recovery_rate,
             )
 
@@ -794,7 +802,8 @@ class CDS:
 
         settle_dt = self.get_settle_dt(value_dt, settle_dt)
 
-        settlement_df = libor_curve.df(settle_dt)
+        # Computes discounting from value_dt to settle_dt
+        settlement_df = libor_curve.df(settle_dt) / libor_curve.df(value_dt)
 
         if not np.isfinite(settlement_df) or settlement_df <= 0.0:
             raise FinError(
@@ -839,9 +848,11 @@ class CDS:
             level=3,
         )
 
-        # The kernels use flat forward rates and time in days / G_DAYS_IN_YEAR
+        # Computes discounting and survival from value_dt, as arrays for the kernels.
+        # They use flat forward rates and time in days / G_DAYS_IN_YEAR
         t_max = max(payment_times[-1], accrual_end_times[-1])
-        df_times, df_values = libor_curve.tree_dfs(t_max)
+        df_times, df_values = libor_curve.tree_dfs(t_max, value_dt)
+        surv_times, surv_qs = issuer_curve.survival_nodes(value_dt)
 
         # Calculate the risky PV01 using the selected model.
 
@@ -854,8 +865,8 @@ class CDS:
                 year_fracs,
                 df_times,
                 df_values,
-                issuer_curve._times,
-                issuer_curve._qs,
+                surv_times,
+                surv_qs,
                 accrual_start_times,
                 accrual_end_times,
                 settlement_df,
@@ -871,8 +882,8 @@ class CDS:
                 year_fracs,
                 df_times,
                 df_values,
-                issuer_curve._times,
-                issuer_curve._qs,
+                surv_times,
+                surv_qs,
                 accrual_start_times,
                 accrual_end_times,
                 settlement_df,
@@ -1227,6 +1238,10 @@ class CDS:
         """We only print payments after the current valuation date"""
         num_flows = len(self.payment_dts)
 
+        # Computes discounting and survival from value_dt
+        df0 = issuer_curve.df(value_dt)
+        q0 = issuer_curve.survival_prob(value_dt)
+
         print(
             "PAYMENT_DT      YEAR_FRAC      PAYMENT           DF       SURV_PROB      NPV"
         )
@@ -1237,9 +1252,9 @@ class CDS:
             if dt > value_dt:
                 acc_factor = self.accrual_factors[it]
                 flow = self.flows[it]
-                z = issuer_curve.df(dt)
+                z = issuer_curve.df(dt) / df0
                 obs_dt = self.accrual_end_dts[it]
-                q = issuer_curve.survival_prob(obs_dt)
+                q = issuer_curve.survival_prob(obs_dt) / q0
                 print(
                     "%15s %10.6f %12.2f %12.6f %12.6f %12.2f"
                     % (dt, acc_factor, flow, z, q, flow * z * q)
