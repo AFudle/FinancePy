@@ -1116,6 +1116,8 @@ class Bond:
                     cpn,
                     self.freq_type,
                     self.accrual_dc_type,
+                    # A tenor shorter than a coupon period pays a part coupon
+                    cpn_type=CouponType.ACCRUED,
                 )
                 par_bonds.append(par_bond)
 
