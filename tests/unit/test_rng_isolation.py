@@ -2,6 +2,7 @@ import random
 import subprocess
 import sys
 
+import numba
 import numpy as np
 import pytest
 
@@ -9,7 +10,12 @@ from financepy.market.curves.flat_discount_curve import FlatDiscountCurve
 from financepy.models import cir_montecarlo
 from financepy.models import vasicek_mc
 from financepy.models.black_scholes import BlackScholes
-from financepy.models.black_scholes_mc import value_mc_nonumba_nonumpy
+from financepy.models.black_scholes_mc import (
+    _PARALLEL_BLOCK_SIZE,
+    _block_seed,
+    _standard_normal_parallel,
+    value_mc_nonumba_nonumpy,
+)
 from financepy.models.black_scholes_mc_tests import value_mc1, value_mc2
 from financepy.models.cev import CEV
 from financepy.models.equity_lsmc import BoundaryFitTypes, equity_lsmc
@@ -274,6 +280,7 @@ COMPILED_PRICERS = {
     "vanilla": lambda seed: VANILLA.value_mc(*MARKET, 200, seed),
     "vanilla_numpy_only": lambda seed: VANILLA.value_mc_numpy_only(*MARKET, 200, seed),
     "vanilla_numpy_numba": lambda seed: VANILLA.value_mc_numpy_numba(*MARKET, 200, seed),
+    "vanilla_numba_parallel": lambda seed: VANILLA.value_mc_numba_parallel(*MARKET, 200, seed),
     "asian": lambda seed: ASIAN.value_mc(*MARKET, 200, seed),
     "asian_fast": lambda seed: ASIAN.value_mc_fast(*MARKET, 200, seed),
     "asian_fast_cv": lambda seed: ASIAN.value_mc_fast_cv(*MARKET, 200, seed),
@@ -380,3 +387,62 @@ assert random.random() == random.Random(98765).random()
 """
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_parallel_block_seeds_are_unique_and_non_overlapping():
+    num_blocks = 1000
+    seeds_a = [_block_seed(42, b) for b in range(num_blocks)]
+    seeds_b = [_block_seed(43, b) for b in range(num_blocks)]
+
+    assert len(set(seeds_a)) == num_blocks
+    assert len(set(seeds_b)) == num_blocks
+    assert set(seeds_a).isdisjoint(set(seeds_b))
+
+
+@pytest.mark.parametrize(
+    "num_paths",
+    [
+        2,
+        _PARALLEL_BLOCK_SIZE - 1,
+        _PARALLEL_BLOCK_SIZE,
+        _PARALLEL_BLOCK_SIZE + 1,
+        3 * _PARALLEL_BLOCK_SIZE + 17,
+    ],
+)
+def test_standard_normal_parallel_identical_across_thread_counts(num_paths):
+    orig_threads = numba.get_num_threads()
+    thread_counts = sorted({1, min(2, orig_threads), orig_threads})
+    try:
+        draws = []
+        for n_threads in thread_counts:
+            numba.set_num_threads(n_threads)
+            draws.append(_standard_normal_parallel(num_paths, 42))
+    finally:
+        numba.set_num_threads(orig_threads)
+
+    for draw in draws[1:]:
+        np.testing.assert_array_equal(draws[0], draw)
+
+
+def test_value_mc_numba_parallel_reproducible_across_calls_and_threads():
+    orig_threads = numba.get_num_threads()
+    thread_counts = sorted({1, min(2, orig_threads), orig_threads})
+    num_paths = 2 * _PARALLEL_BLOCK_SIZE + 123
+    try:
+        results = []
+        for n_threads in thread_counts:
+            numba.set_num_threads(n_threads)
+            res1 = VANILLA.value_mc_numba_parallel(*MARKET, num_paths, 42)
+            res2 = VANILLA.value_mc_numba_parallel(*MARKET, num_paths, 42)
+            assert res1.value == res2.value
+            assert res1.std_err == res2.std_err
+            results.append(res1)
+
+        alt = VANILLA.value_mc_numba_parallel(*MARKET, num_paths, 99)
+    finally:
+        numba.set_num_threads(orig_threads)
+
+    assert alt.value != results[0].value
+    for res in results[1:]:
+        assert res.value == pytest.approx(results[0].value, rel=1e-12, abs=0.0)
+        assert res.std_err == pytest.approx(results[0].std_err, rel=1e-12, abs=0.0)

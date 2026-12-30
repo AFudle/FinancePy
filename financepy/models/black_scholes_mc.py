@@ -438,6 +438,49 @@ def value_mc_numba_noanti(
 ########################################################################################
 
 
+_PARALLEL_BLOCK_SIZE = 4096
+
+
+@njit(cache=True)
+def _block_seed(seed: int, block_idx: int) -> int:
+    """Derive a 32-bit block seed from (seed, block_idx) via MurmurHash3 fmix32.
+
+    Every step is bijective on uint32, so block seeds are unique within a run
+    and nearby user seeds do not produce overlapping seed ranges.
+    """
+    x = np.uint32(seed) * np.uint32(0x9E3779B1) ^ np.uint32(block_idx)
+    x ^= x >> np.uint32(16)
+    x *= np.uint32(0x85EBCA6B)
+    x ^= x >> np.uint32(13)
+    x *= np.uint32(0xC2B2AE35)
+    x ^= x >> np.uint32(16)
+    return int(x)
+
+
+@njit(cache=True, parallel=True)
+def _standard_normal_parallel(num_paths: int, seed: int) -> np.ndarray:
+    """Draw standard normal variates in independently seeded fixed-size blocks.
+
+    The returned array is bit-for-bit identical for any Numba thread count.
+    """
+    g = np.empty(num_paths, dtype=np.float64)
+    num_blocks = (num_paths + _PARALLEL_BLOCK_SIZE - 1) // _PARALLEL_BLOCK_SIZE
+
+    for b in prange(num_blocks):
+        np.random.seed(_block_seed(seed, b))
+        start = b * _PARALLEL_BLOCK_SIZE
+        end = start + _PARALLEL_BLOCK_SIZE
+        if end > num_paths:
+            end = num_paths
+        for i in range(start, end):
+            g[i] = np.random.standard_normal()
+
+    return g
+
+
+########################################################################################
+
+
 @njit(cache=True, fastmath=True, parallel=True)
 def value_mc_numba_parallel(
     s: float,
@@ -452,6 +495,12 @@ def value_mc_numba_parallel(
     use_sobol: int,
 ) -> tuple[float, float]:
     """Black-Scholes Monte Carlo valuation using Numba parallelisation.
+
+    Random variates are drawn in fixed-size independently seeded blocks, so the
+    underlying Gaussian draws are bit-for-bit identical for any thread count.
+    The returned value and standard error are reproducible for a given seed and
+    agree to floating-point rounding across different thread counts because
+    parallel reductions depend on thread partitioning.
 
     Returns
     -------
@@ -471,8 +520,6 @@ def value_mc_numba_parallel(
     if t == 0.0:
         return value_at_expiry(s, k, opt_type)
 
-    np.random.seed(seed)
-
     mu = r - q
     v2 = v**2
     v_sqrt_t = v * np.sqrt(t)
@@ -480,7 +527,7 @@ def value_mc_numba_parallel(
     if use_sobol == 1:
         g = get_gaussian_sobol(num_paths, 1)[:, 0]
     else:
-        g = np.random.standard_normal(num_paths)
+        g = _standard_normal_parallel(num_paths, seed)
 
     ss = s * np.exp((mu - v2 / 2.0) * t)
 
