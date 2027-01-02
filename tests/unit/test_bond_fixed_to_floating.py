@@ -84,10 +84,22 @@ def test_pure_fixed_limit_matches_bond_and_embedded_option():
         atol=1e-10,
     )
 
+    # The pure values are the same. The callable values agree up to the
+    # discretisation of the tree: BondFixedToFloating moves each exercise
+    # price from its date to the nearest tree step with the forward discount
+    # factor and exercises on the payment date (15 Jun 2024 is a Saturday),
+    # while BondEmbeddedOption exercises at the nearest step. The difference
+    # goes to zero as the number of steps grows.
     for model in [HWTree(0.01, 0.05, 60), BKTree(0.20, 0.05, 60), BDTTree(0.20, 60)]:
         v_f2f = f2f.value(settle_dt, curve, model)
         v_emb = emb.value(settle_dt, curve, model)
-        assert np.isclose(v_f2f[0], v_emb[0], atol=1e-8)
+        assert np.isclose(v_f2f[0], v_emb[0], atol=0.03)
+        assert np.isclose(v_f2f[1], v_emb[1], atol=1e-8)
+
+    for model in [HWTree(0.01, 0.05, 1000), BDTTree(0.20, 1000)]:
+        v_f2f = f2f.value(settle_dt, curve, model)
+        v_emb = emb.value(settle_dt, curve, model)
+        assert np.isclose(v_f2f[0], v_emb[0], atol=0.002)
         assert np.isclose(v_f2f[1], v_emb[1], atol=1e-8)
 
 
@@ -500,3 +512,156 @@ def test_validation_and_repr():
     assert "BondFixedToFloating" in text
     assert "SWITCH DATE" in text
     assert "FLOAT MARGIN" in text
+
+
+########################################################################################
+# A bond whose coupon dates fall on weekends in some years (17 Aug 2025 is a Sunday,
+# 17 Aug 2030 a Saturday), so that payment dates and accrual dates differ
+
+
+def _weekend_bond(call_dts=None, fixed_cpn=0.042, float_margin=0.004):
+    if call_dts is None:
+        call_dts = [
+            Date(17, 8, 2025),
+            Date(17, 2, 2026),
+            Date(17, 8, 2026),
+            Date(17, 2, 2027),
+            Date(17, 8, 2027),
+            Date(17, 8, 2028),
+            Date(17, 8, 2029),
+            Date(17, 8, 2030),
+        ]
+    return BondFixedToFloating(
+        Date(17, 8, 2023),
+        Date(17, 8, 2027),
+        Date(17, 8, 2032),
+        fixed_cpn,
+        FrequencyTypes.SEMI_ANNUAL,
+        DayCountTypes.THIRTY_E_360,
+        float_margin,
+        FrequencyTypes.QUARTERLY,
+        DayCountTypes.ACT_360,
+        call_dts=call_dts,
+        call_prices=np.full(len(call_dts), 100.0),
+    )
+
+
+def _tree(model_type, num_time_steps):
+    if model_type is HWTree:
+        return HWTree(0.01, 0.05, num_time_steps)
+    if model_type is BKTree:
+        return BKTree(0.20, 0.05, num_time_steps)
+    return BDTTree(0.20, num_time_steps)
+
+
+def test_exercise_after_switch_must_be_on_a_floating_coupon_date():
+    """The tree values a floating coupon at its reset, so a call between two
+    floating coupon dates is rejected rather than mispriced."""
+
+    with pytest.raises(FinError, match="inside a floating coupon period"):
+        _weekend_bond(call_dts=[Date(17, 8, 2028), Date(1, 10, 2028)])
+
+    # A floating coupon date, or its adjusted payment date, is accepted:
+    # 17 Aug 2030 is a Saturday and pays on Monday 19 Aug 2030
+    _weekend_bond(call_dts=[Date(17, 8, 2030)])
+    bond = _weekend_bond(call_dts=[Date(19, 8, 2030)])
+    settle_dt = Date(20, 9, 2024)
+    times, dirty = bond._exercise_times_and_dirty_prices(
+        settle_dt, bond.call_dts, bond.call_prices
+    )
+    assert times[0] == (Date(19, 8, 2030) - settle_dt) / 365.0
+    assert dirty[0] == 100.0
+
+
+def test_dirty_exercise_prices_use_contractual_accrued_interest():
+    """For a seasoned bond, the amount paid on a call between coupon dates is
+    the call price plus the accrued interest from the last coupon date, not
+    from the settlement date. A call on a coupon date is placed at the
+    coupon's payment date with no accrued interest."""
+
+    call_dts = [Date(17, 11, 2024), Date(17, 8, 2025)]
+    bond = _weekend_bond(call_dts=call_dts)
+    settle_dt = Date(20, 9, 2024)
+
+    times, dirty = bond._exercise_times_and_dirty_prices(
+        settle_dt, bond.call_dts, bond.call_prices
+    )
+
+    # 3 months of the 4.2% coupon accrued since 17 Aug 2024 (30E/360)
+    assert bond.accrued_interest(Date(17, 11, 2024)) == pytest.approx(1.05, abs=1e-12)
+    assert dirty[0] == pytest.approx(101.05, abs=1e-12)
+    assert times[0] == (Date(17, 11, 2024) - settle_dt) / 365.0
+
+    # 17 Aug 2025 is a Sunday: the coupon is paid on Monday 18 Aug 2025
+    assert dirty[1] == 100.0
+    assert times[1] == (Date(18, 8, 2025) - settle_dt) / 365.0
+
+    # A call at 80 on 17 Nov 2024 is exercised for sure, so the bond is worth
+    # the dirty call price discounted from that date
+    curve = _build_non_flat_curve(settle_dt)
+    bond = BondFixedToFloating(
+        Date(17, 8, 2023),
+        Date(17, 8, 2027),
+        Date(17, 8, 2032),
+        0.042,
+        FrequencyTypes.SEMI_ANNUAL,
+        DayCountTypes.THIRTY_E_360,
+        0.004,
+        FrequencyTypes.QUARTERLY,
+        DayCountTypes.ACT_360,
+        call_dts=[Date(17, 11, 2024)],
+        call_prices=[80.0],
+    )
+    v_opt, _ = bond.value(settle_dt, curve, HWTree(0.01, 0.05, 200))
+    df = curve.df(Date(17, 11, 2024)) / curve.df(settle_dt)
+    assert v_opt == pytest.approx(81.05 * df, abs=1e-6)
+
+
+@pytest.mark.parametrize("model_type", [HWTree, BKTree, BDTTree])
+@pytest.mark.parametrize("num_time_steps", [50, 200])
+def test_tree_pure_value_agrees_with_curve_price(model_type, num_time_steps):
+    """With no options and no credit spread, the tree values the floating
+    coupons on the same dates as dirty_price_from_curves: the reference rate
+    over the unadjusted accrual dates, paid on the adjusted payment date. So
+    the pure tree value equals the curve price on a non-flat curve, for any
+    number of time steps, also for a settlement date between coupon dates."""
+
+    bond = _weekend_bond()
+    for settle_dt in (Date(20, 9, 2024), Date(2, 10, 2028)):
+        curve = _build_non_flat_curve(settle_dt)
+        expected = bond.dirty_price_from_curves(settle_dt, curve)
+        _, v_pure = bond.value(settle_dt, curve, _tree(model_type, num_time_steps))
+        assert v_pure == pytest.approx(expected, abs=1e-6)
+
+
+@pytest.mark.parametrize("model_type", [HWTree, BKTree, BDTTree])
+def test_callable_value_converges_on_non_flat_curve(model_type):
+    """A bond with calls in both periods that are not certain to be
+    exercised (the credit spread is above the margin) converges as the
+    number of time steps grows."""
+
+    bond = _weekend_bond()
+    settle_dt = Date(20, 9, 2024)
+    curve = _build_non_flat_curve(settle_dt)
+
+    values = []
+    for num_time_steps in (100, 200, 400, 800):
+        v_opt, v_pure = bond.value(
+            settle_dt, curve, _tree(model_type, num_time_steps), credit_spread=0.006
+        )
+        assert v_opt < v_pure - 0.05
+        values.append(v_opt)
+
+    assert max(values) - min(values) < 0.01
+    assert abs(values[-1] - values[-2]) < 0.002
+
+
+def test_tree_too_coarse_for_the_schedule_raises():
+    """Quarterly floating periods on a tree with steps of more than half a
+    year would overwrite each other, so the valuation raises."""
+
+    bond = _weekend_bond(call_dts=[])
+    settle_dt = Date(20, 9, 2024)
+    curve = _build_non_flat_curve(settle_dt)
+    with pytest.raises(FinError, match="Increase the number of tree time steps"):
+        bond.value(settle_dt, curve, HWTree(0.01, 0.05, 10))

@@ -72,11 +72,17 @@ class BondFixedToFloating:
         float_dc_type : DayCountTypes
             Accrual day count convention during the floating-rate period.
         call_dts : list[Date] | None
-            Increasing list of call dates on or before maturity_dt.
+            Increasing list of call dates on or before maturity_dt. A call
+            date after switch_dt must be a floating coupon date (its accrual
+            date or its payment date), because exercise inside a floating
+            coupon period is not supported.
         call_prices : np.ndarray | list[float] | None
-            Clean call prices per 100 par corresponding to call_dts.
+            Clean call prices per 100 par corresponding to call_dts. The
+            contractual accrued interest on the call date is added to give
+            the amount paid on exercise.
         put_dts : list[Date] | None
-            Increasing list of put dates on or before maturity_dt.
+            Increasing list of put dates on or before maturity_dt, with the
+            same restriction as call_dts.
         put_prices : np.ndarray | list[float] | None
             Clean put prices per 100 par corresponding to put_dts.
         calendar_type : CalendarTypes
@@ -139,6 +145,9 @@ class BondFixedToFloating:
         self.payment_dts: List[Date] = []
 
         self._build_schedules()
+
+        self._check_floating_exercise_dates(self.call_dts, "Call")
+        self._check_floating_exercise_dates(self.put_dts, "Put")
 
     ####################################################################################
 
@@ -207,6 +216,70 @@ class BondFixedToFloating:
         else:
             self.cpn_dts = list(self.float_cpn_dts)
             self.payment_dts = list(self.float_payment_dts)
+
+    ####################################################################################
+
+    def _check_floating_exercise_dates(self, dts: List[Date], label: str) -> None:
+        """The whole floating coupon of a period is valued at its reset in
+        the tree, so exercise after the switch date is only supported on a
+        floating coupon date."""
+
+        float_dts = set(self.float_cpn_dts[1:]) | set(self.float_payment_dts[1:])
+        for dt in dts:
+            if dt > self.switch_dt and dt not in float_dts:
+                raise FinError(
+                    f"{label} date {dt} falls inside a floating coupon period. "
+                    "Exercise after the switch date must be on a floating coupon date."
+                )
+
+    ####################################################################################
+
+    def _exercise_times_and_dirty_prices(
+        self,
+        settle_dt: Date,
+        dts: List[Date],
+        clean_prices: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Return the tree times and dirty exercise prices of the exercise
+        dates after settle_dt.
+
+        An exercise date on a coupon date (unadjusted, or its adjusted payment
+        date in the floating period) is placed at the coupon's payment date,
+        where the tree pays the coupon and where the next floating period
+        starts, with no accrued interest. Other exercise dates, which are in
+        the fixed period, keep their date and add the contractual accrued
+        interest from accrued_interest."""
+
+        times: List[float] = []
+        dirty_prices: List[float] = []
+
+        for dt, clean in zip(dts, clean_prices):
+            if dt <= settle_dt:
+                continue
+
+            exercise_dt = dt
+            accrued = None
+
+            if dt > self.switch_dt:
+                for i in range(1, len(self.float_cpn_dts)):
+                    if dt in (self.float_cpn_dts[i], self.float_payment_dts[i]):
+                        exercise_dt = self.float_payment_dts[i]
+                        accrued = 0.0
+                        break
+            else:
+                for i in range(1, len(self.fixed_cpn_dts)):
+                    if dt == self.fixed_cpn_dts[i]:
+                        exercise_dt = self.fixed_payment_dts[i]
+                        accrued = 0.0
+                        break
+
+            if accrued is None:
+                accrued = self.accrued_interest(dt, self.par)
+
+            times.append(max(0.0, (exercise_dt - settle_dt) / G_DAYS_IN_YEAR))
+            dirty_prices.append(float(clean) + accrued)
+
+        return np.array(times, dtype=float), np.array(dirty_prices, dtype=float)
 
     ####################################################################################
 
@@ -387,9 +460,15 @@ class BondFixedToFloating:
         """Value the callable/puttable fixed-to-floating bond on a short-rate
         tree (HWTree, BKTree, or BDTTree).
 
-        This method turns the schedules into times, cash flows and exercise
-        prices, and the tree rollback is done by value_fixed_to_floating_tree
-        in financepy.models.fixed_to_floating_tree.
+        This method turns the schedules into times, cash flows and dirty
+        exercise prices, and the tree rollback is done by
+        value_fixed_to_floating_tree in financepy.models.fixed_to_floating_tree.
+        Floating periods run on the tree between coupon payment dates, and
+        their reference rate accrues over the unadjusted accrual dates, as in
+        dirty_price_from_curves, so with no options and no credit spread the
+        pure value agrees with dirty_price_from_curves on any calibrated tree.
+        A FinError asks for more tree time steps if the tree cannot separate
+        the dates of the schedule.
 
         Parameters
         ----------
@@ -430,6 +509,8 @@ class BondFixedToFloating:
 
         float_start_times_list: List[float] = []
         float_end_times_list: List[float] = []
+        float_index_start_times_list: List[float] = []
+        float_index_end_times_list: List[float] = []
         float_alphas_list: List[float] = []
 
         if self.float_cpn_dts:
@@ -452,35 +533,40 @@ class BondFixedToFloating:
                     fixed_cpn_times_list.append((pmt_dt - settle_dt) / G_DAYS_IN_YEAR)
                     fixed_cpn_flows_list.append(cpn_rate * alpha)
                 else:
-                    reset_pmt_dt = self.float_payment_dts[i - 1]
-                    t_start = max(0.0, (reset_pmt_dt - settle_dt) / G_DAYS_IN_YEAR)
-                    t_end = (pmt_dt - settle_dt) / G_DAYS_IN_YEAR
-                    float_start_times_list.append(t_start)
-                    float_end_times_list.append(t_end)
+                    # On the tree the period runs from the payment date of the
+                    # previous coupon to its own payment date, so that periods
+                    # and exercise dates meet on payment dates. The reference
+                    # rate accrues over the unadjusted accrual dates, as in
+                    # dirty_price_from_curves.
+                    if i > 1:
+                        reset_pmt_dt = self.float_payment_dts[i - 1]
+                    elif self.fixed_payment_dts:
+                        reset_pmt_dt = self.fixed_payment_dts[-1]
+                    else:
+                        reset_pmt_dt = pcd
+                    float_start_times_list.append(
+                        max(0.0, (reset_pmt_dt - settle_dt) / G_DAYS_IN_YEAR)
+                    )
+                    float_end_times_list.append((pmt_dt - settle_dt) / G_DAYS_IN_YEAR)
+                    float_index_start_times_list.append(
+                        max(0.0, (pcd - settle_dt) / G_DAYS_IN_YEAR)
+                    )
+                    float_index_end_times_list.append((ncd - settle_dt) / G_DAYS_IN_YEAR)
                     float_alphas_list.append(alpha)
 
         fixed_cpn_times = np.array(fixed_cpn_times_list, dtype=float)
         fixed_cpn_flows = np.array(fixed_cpn_flows_list, dtype=float)
         float_start_times = np.array(float_start_times_list, dtype=float)
         float_end_times = np.array(float_end_times_list, dtype=float)
+        float_index_start_times = np.array(float_index_start_times_list, dtype=float)
+        float_index_end_times = np.array(float_index_end_times_list, dtype=float)
         float_alphas = np.array(float_alphas_list, dtype=float)
 
-        call_times = np.array(
-            [(dt - settle_dt) / G_DAYS_IN_YEAR for dt in self.call_dts if dt > settle_dt],
-            dtype=float,
+        call_times, call_dirty_prices = self._exercise_times_and_dirty_prices(
+            settle_dt, self.call_dts, self.call_prices
         )
-        call_prices = np.array(
-            [px for dt, px in zip(self.call_dts, self.call_prices) if dt > settle_dt],
-            dtype=float,
-        )
-
-        put_times = np.array(
-            [(dt - settle_dt) / G_DAYS_IN_YEAR for dt in self.put_dts if dt > settle_dt],
-            dtype=float,
-        )
-        put_prices = np.array(
-            [px for dt, px in zip(self.put_dts, self.put_prices) if dt > settle_dt],
-            dtype=float,
+        put_times, put_dirty_prices = self._exercise_times_and_dirty_prices(
+            settle_dt, self.put_dts, self.put_prices
         )
 
         t_mat = (self.payment_dts[-1] - settle_dt) / G_DAYS_IN_YEAR
@@ -501,11 +587,13 @@ class BondFixedToFloating:
             float_alphas,
             self.float_margin,
             call_times,
-            call_prices,
+            call_dirty_prices,
             put_times,
-            put_prices,
+            put_dirty_prices,
             self.par,
             float(credit_spread),
+            float_index_start_times,
+            float_index_end_times,
         )
 
     ####################################################################################

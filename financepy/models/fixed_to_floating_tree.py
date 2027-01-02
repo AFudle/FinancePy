@@ -9,15 +9,55 @@ already been fixed) and then floating coupons of reference rate plus a quoted
 margin. The rollback works on a tree that has already been built by HWTree or
 BKTree (trinomial) or BDTTree (binomial).
 
-A floating period that resets at tree step m and pays at step n is valued at
-the reset node from the risk-free zero-coupon bond price P(m, n) at that node:
+Floating periods
+----------------
+A floating period runs on the tree from its start time t_s, where it resets,
+to its payment time t_e. The reference rate accrues over its own index
+period, from t_is to t_ie (the unadjusted accrual dates of the coupon), which
+need not be t_s and t_e. The coupon alpha * (L + margin) is paid at t_e, where
+L is the simple rate over the index period.
 
-    float_pv = exp(-s * (n - m) * dt) * (1 - P + margin * alpha * P) * face
+The period resets at tree step m and pays at step n, the steps nearest to
+t_s and t_e. Its value at the reset node is
 
-where s is the flat credit spread and alpha is the accrual factor. With s = 0
-and margin = 0 this is the par value of a floating rate note. The credit
+    float_pv = exp(-s * (t_e - t_m)) * (A - B * (1 - margin * alpha) * P) * face
+
+where P is the risk-free zero-coupon bond price P(m, n) at the node, s is the
+flat credit spread, and, with P0 the discount factors of the curve,
+
+    A = P0(t_is) / P0(t_ie) * P0(t_e) / P0(t_m)
+    B = P0(t_e) / P0(t_n).
+
+A and B correct for the index dates and for t_s and t_e not being on tree
+steps, in the same way that known coupons are mapped onto the tree, so that
+with no options and no credit spread the period is worth its forward value
+P0(t_e) * (P0(t_is) / P0(t_ie) - 1 + margin * alpha) on any calibrated tree.
+When the index dates, t_s and t_e are all on tree steps, A = B = 1 and this
+is 1 - P + margin * alpha * P, the value of a floating rate note. The credit
 spread is added to the short rate when discounting the bond's own cash flows,
 but not when computing P, because the reference rate is a risk-free rate.
+
+The whole coupon of a period is valued at its reset node, so the bond cannot
+be exercised strictly inside a floating period. An exercise time strictly
+between the start and end times of a floating period raises a FinError.
+
+Exercise
+--------
+Call and put prices are dirty prices: the amount paid on exercise, including
+contractual accrued interest. Like the known coupons, they are moved from the
+exercise time to the nearest tree step with the forward discount factor of
+the curve and the credit spread. At a tree step with an exercise price, the
+exercise decision is taken on the value of the bond excluding the coupons
+paid at that step, and those coupons are then added, so a coupon paid on an
+exercise date is received whether or not the bond is exercised.
+
+Tree resolution
+---------------
+Each floating period must reset and pay on different tree steps, and no two
+floating periods, call dates or put dates may fall on the same tree step. A
+known coupon paid after an exercise date must not fall on the exercise step.
+If the tree is too coarse for the schedule, a FinError asks for more time
+steps instead of silently merging dates.
 
 The functions take only floats, integers and NumPy arrays so that they can be
 called without the BondFixedToFloating product class.
@@ -28,7 +68,6 @@ from numba import njit
 
 from ..market.curves.interpolator import InterpTypes, _uinterpolate
 from ..utils.error import FinError
-from ..utils.math import accrued_interpolator
 from .bdt_tree import BDTTree
 from .bk_tree import BKTree
 from .hw_tree import HWTree
@@ -125,19 +164,41 @@ def zcb_binomial_tree(
 
 
 @njit(fastmath=True, cache=True)
+def _move_to_step(
+    t: float,
+    t_step: float,
+    credit_spread: float,
+    df_times: np.ndarray,
+    df_values: np.ndarray,
+) -> float:
+    """The factor that moves an amount paid at time t to the nearest tree
+    step at time t_step with the forward discount factor of the curve and the
+    credit spread, so that its value at the root is unchanged."""
+
+    df_t = _uinterpolate(t, df_times, df_values, INTERP_TYPE_VALUE)
+    df_step = _uinterpolate(t_step, df_times, df_values, INTERP_TYPE_VALUE)
+    return (df_t / df_step) * np.exp(-credit_spread * (t - t_step))
+
+
+########################################################################################
+
+
+@njit(fastmath=True, cache=True)
 def _map_flows_to_tree(
     fixed_cpn_times: np.ndarray,
     fixed_cpn_flows: np.ndarray,
     float_start_times: np.ndarray,
     float_end_times: np.ndarray,
+    float_index_start_times: np.ndarray,
+    float_index_end_times: np.ndarray,
     float_alphas: np.ndarray,
+    float_margin: float,
     call_times: np.ndarray,
-    call_prices: np.ndarray,
+    call_dirty_prices: np.ndarray,
     put_times: np.ndarray,
-    put_prices: np.ndarray,
+    put_dirty_prices: np.ndarray,
     face: float,
     credit_spread: float,
-    maturity_step: int,
     num_time_steps: int,
     dt: float,
     tree_times: np.ndarray,
@@ -145,65 +206,111 @@ def _map_flows_to_tree(
     df_values: np.ndarray,
 ):
     """Put the bond's cash flows, floating periods and exercise prices on the
-    tree steps. This does not depend on the shape of the tree."""
+    tree steps, and check that the tree resolves the schedule. This does not
+    depend on the shape of the tree."""
 
     # Map known coupons onto the tree while preserving their risky PV
     fixed_tree_flows = np.zeros(num_time_steps)
-    last_fixed_step = -1
     for i in range(len(fixed_cpn_times)):
         t_cpn = fixed_cpn_times[i]
         n = int(t_cpn / dt + 0.50)
-        ttree = tree_times[n]
-        df_flow = _uinterpolate(t_cpn, df_times, df_values, INTERP_TYPE_VALUE)
-        df_tree = _uinterpolate(ttree, df_times, df_values, INTERP_TYPE_VALUE)
-        spread_adj = np.exp(-credit_spread * (t_cpn - ttree))
-        fixed_tree_flows[n] += fixed_cpn_flows[i] * (df_flow / df_tree) * spread_adj
-        if n > last_fixed_step:
-            last_fixed_step = n
-
-    # Accrued interest at each tree step, for the clean exercise comparison
-    mapped_times = np.array([0.0])
-    mapped_amounts = np.array([0.0])
-    for n in range(1, num_time_steps):
-        if fixed_tree_flows[n] > 0.0:
-            mapped_times = np.append(mapped_times, tree_times[n])
-            mapped_amounts = np.append(mapped_amounts, fixed_tree_flows[n])
-
-    accrued = np.zeros(num_time_steps)
-    if last_fixed_step > 0:
-        for m in range(0, last_fixed_step + 1):
-            ttree = tree_times[m]
-            accrued[m] = accrued_interpolator(ttree, mapped_times, mapped_amounts) * face
-            if fixed_tree_flows[m] > 0.0:
-                accrued[m] = fixed_tree_flows[m] * face
+        fixed_tree_flows[n] += fixed_cpn_flows[i] * _move_to_step(
+            t_cpn, tree_times[n], credit_spread, df_times, df_values
+        )
 
     # Map each floating period onto its reset step
     float_end_at_step = np.full(num_time_steps, -1, dtype=np.int64)
-    float_alpha_at_step = np.zeros(num_time_steps)
+    float_a_at_step = np.zeros(num_time_steps)
+    float_b_at_step = np.zeros(num_time_steps)
+    float_spread_df_at_step = np.ones(num_time_steps)
+
     for i in range(len(float_start_times)):
-        n_start = int(float_start_times[i] / dt + 0.50)
-        n_end = int(float_end_times[i] / dt + 0.50)
+        t_s = float_start_times[i]
+        t_e = float_end_times[i]
+        n_start = int(t_s / dt + 0.50)
+        n_end = int(t_e / dt + 0.50)
+
         if n_end <= n_start:
-            n_end = min(n_start + 1, maturity_step)
+            raise FinError(
+                "A floating period starts and ends on the same tree time step. "
+                "Increase the number of tree time steps."
+            )
+        if float_end_at_step[n_start] >= 0:
+            raise FinError(
+                "Two floating periods reset on the same tree time step. "
+                "Increase the number of tree time steps."
+            )
+
+        df_is = _uinterpolate(float_index_start_times[i], df_times, df_values, INTERP_TYPE_VALUE)
+        df_ie = _uinterpolate(float_index_end_times[i], df_times, df_values, INTERP_TYPE_VALUE)
+        df_e = _uinterpolate(t_e, df_times, df_values, INTERP_TYPE_VALUE)
+        df_m = _uinterpolate(tree_times[n_start], df_times, df_values, INTERP_TYPE_VALUE)
+        df_n = _uinterpolate(tree_times[n_end], df_times, df_values, INTERP_TYPE_VALUE)
+
         float_end_at_step[n_start] = n_end
-        float_alpha_at_step[n_start] = float_alphas[i]
+        float_a_at_step[n_start] = (df_is / df_ie) * df_e / df_m
+        float_b_at_step[n_start] = (df_e / df_n) * (1.0 - float_margin * float_alphas[i])
+        float_spread_df_at_step[n_start] = np.exp(-credit_spread * (t_e - tree_times[n_start]))
 
     # Map the call and put schedules onto the tree
     tree_call_value = np.ones(num_time_steps) * face * NO_CALL_PRICE_MULTIPLE
+    has_call = np.zeros(num_time_steps, dtype=np.bool_)
     for i in range(len(call_times)):
         n = int(call_times[i] / dt + 0.50)
-        tree_call_value[n] = call_prices[i]
+        if has_call[n]:
+            raise FinError(
+                "Two call dates fall on the same tree time step. "
+                "Increase the number of tree time steps."
+            )
+        has_call[n] = True
+        tree_call_value[n] = call_dirty_prices[i] * _move_to_step(
+            call_times[i], tree_times[n], credit_spread, df_times, df_values
+        )
 
     tree_put_value = np.zeros(num_time_steps)
+    has_put = np.zeros(num_time_steps, dtype=np.bool_)
     for i in range(len(put_times)):
         n = int(put_times[i] / dt + 0.50)
-        tree_put_value[n] = put_prices[i]
+        if has_put[n]:
+            raise FinError(
+                "Two put dates fall on the same tree time step. "
+                "Increase the number of tree time steps."
+            )
+        has_put[n] = True
+        tree_put_value[n] = put_dirty_prices[i] * _move_to_step(
+            put_times[i], tree_times[n], credit_spread, df_times, df_values
+        )
+
+    # Exercise must be on the boundary of a floating period, and a known
+    # coupon paid after an exercise date must be on a later tree step
+    for j in range(len(call_times) + len(put_times)):
+        if j < len(call_times):
+            t_ex = call_times[j]
+        else:
+            t_ex = put_times[j - len(call_times)]
+        n_ex = int(t_ex / dt + 0.50)
+
+        for i in range(len(float_start_times)):
+            if float_start_times[i] < t_ex < float_end_times[i]:
+                raise FinError(
+                    "An exercise date falls inside a floating coupon period. "
+                    "During the floating period exercise is only supported on "
+                    "coupon dates."
+                )
+
+        for i in range(len(fixed_cpn_times)):
+            if fixed_cpn_times[i] > t_ex and int(fixed_cpn_times[i] / dt + 0.50) == n_ex:
+                raise FinError(
+                    "A coupon paid after an exercise date falls on the same tree "
+                    "time step. Increase the number of tree time steps."
+                )
 
     return (
         fixed_tree_flows,
-        accrued,
         float_end_at_step,
-        float_alpha_at_step,
+        float_a_at_step,
+        float_b_at_step,
+        float_spread_df_at_step,
         tree_call_value,
         tree_put_value,
     )
@@ -218,12 +325,14 @@ def fixed_to_floating_trinomial_tree(
     fixed_cpn_flows: np.ndarray,
     float_start_times: np.ndarray,
     float_end_times: np.ndarray,
+    float_index_start_times: np.ndarray,
+    float_index_end_times: np.ndarray,
     float_alphas: np.ndarray,
     float_margin: float,
     call_times: np.ndarray,
-    call_prices: np.ndarray,
+    call_dirty_prices: np.ndarray,
     put_times: np.ndarray,
-    put_prices: np.ndarray,
+    put_dirty_prices: np.ndarray,
     face: float,
     credit_spread: float,
     t_mat: float,
@@ -241,10 +350,13 @@ def fixed_to_floating_trinomial_tree(
     BKTree).
 
     Times are in years from the valuation date. fixed_cpn_flows are coupon
-    amounts per unit face, floating periods are given by their start and end
-    times and accrual factors, and call and put prices are clean prices in
-    the same units as face. The credit spread is a flat continuously
-    compounded spread added to the short rate when discounting.
+    amounts per unit face, paid at fixed_cpn_times. Each floating period
+    resets at its start time, pays at its end time, and accrues the reference
+    rate over its index start and end times with accrual factor alpha. Call
+    and put prices are dirty prices (including accrued interest) in the same
+    units as face. The credit spread is a flat continuously compounded spread
+    added to the short rate when discounting. The module docstring gives the
+    conventions and the checks on tree resolution.
 
     Returns (dirty_price_with_option, dirty_price_pure)."""
 
@@ -254,9 +366,10 @@ def fixed_to_floating_trinomial_tree(
 
     (
         fixed_tree_flows,
-        accrued,
         float_end_at_step,
-        float_alpha_at_step,
+        float_a_at_step,
+        float_b_at_step,
+        float_spread_df_at_step,
         tree_call_value,
         tree_put_value,
     ) = _map_flows_to_tree(
@@ -264,14 +377,16 @@ def fixed_to_floating_trinomial_tree(
         fixed_cpn_flows,
         float_start_times,
         float_end_times,
+        float_index_start_times,
+        float_index_end_times,
         float_alphas,
+        float_margin,
         call_times,
-        call_prices,
+        call_dirty_prices,
         put_times,
-        put_prices,
+        put_dirty_prices,
         face,
         credit_spread,
-        maturity_step,
         num_time_steps,
         dt,
         tree_times,
@@ -282,18 +397,16 @@ def fixed_to_floating_trinomial_tree(
     opt_values = np.zeros((num_time_steps, num_nodes))
     bond_values = np.zeros((num_time_steps, num_nodes))
 
-    # Terminal payoff at maturity
+    # Terminal payoff at maturity: exercise against the principal, then the
+    # coupons paid at maturity
     m = maturity_step
     nm = min(maturity_step, j_max)
-    vcall = tree_call_value[m]
-    vput = tree_put_value[m]
-    vhold = (1.0 + fixed_tree_flows[m]) * face
-    vclean = vhold - accrued[m]
-    value = min(max(vclean, vput), vcall) + accrued[m]
+    flow = fixed_tree_flows[m] * face
+    value = min(max(face, tree_put_value[m]), tree_call_value[m]) + flow
 
     for k in range(-nm, nm + 1):
         kn = k + j_max
-        bond_values[m, kn] = vhold
+        bond_values[m, kn] = face + flow
         opt_values[m, kn] = value
 
     # Backward induction from maturity to the valuation date
@@ -307,12 +420,14 @@ def fixed_to_floating_trinomial_tree(
         has_float_reset = n_end > m
         if has_float_reset:
             p_rf = zcb_trinomial_tree(m, n_end, j_max, pu, pm, pd, r_t, dt)
-            spread_df = np.exp(-credit_spread * (n_end - m) * dt)
-            alpha_f = float_alpha_at_step[m]
+            a_f = float_a_at_step[m]
+            b_f = float_b_at_step[m]
+            spread_df = float_spread_df_at_step[m]
         else:
             p_rf = np.zeros(1)
+            a_f = 0.0
+            b_f = 0.0
             spread_df = 1.0
-            alpha_f = 0.0
 
         for k in range(-nm, nm + 1):
             kn = k + j_max
@@ -347,17 +462,12 @@ def fixed_to_floating_trinomial_tree(
             v_hold = (p_u * vu_o + p_m * vm_o + p_d * vd_o) * df
 
             if has_float_reset:
-                p_val = p_rf[kn]
-                float_pv = spread_df * (1.0 - p_val + float_margin * alpha_f * p_val) * face
+                float_pv = spread_df * (a_f - b_f * p_rf[kn]) * face
                 v_pure += float_pv
                 v_hold += float_pv
 
-            v_pure += flow
-            v_hold += flow
-
-            v_clean = v_hold - accrued[m]
-            opt_values[m, kn] = min(max(v_clean, vput), vcall) + accrued[m]
-            bond_values[m, kn] = v_pure
+            opt_values[m, kn] = min(max(v_hold, vput), vcall) + flow
+            bond_values[m, kn] = v_pure + flow
 
     return (opt_values[0, j_max], bond_values[0, j_max])
 
@@ -371,12 +481,14 @@ def fixed_to_floating_binomial_tree(
     fixed_cpn_flows: np.ndarray,
     float_start_times: np.ndarray,
     float_end_times: np.ndarray,
+    float_index_start_times: np.ndarray,
+    float_index_end_times: np.ndarray,
     float_alphas: np.ndarray,
     float_margin: float,
     call_times: np.ndarray,
-    call_prices: np.ndarray,
+    call_dirty_prices: np.ndarray,
     put_times: np.ndarray,
-    put_prices: np.ndarray,
+    put_dirty_prices: np.ndarray,
     face: float,
     credit_spread: float,
     t_mat: float,
@@ -397,9 +509,10 @@ def fixed_to_floating_binomial_tree(
 
     (
         fixed_tree_flows,
-        accrued,
         float_end_at_step,
-        float_alpha_at_step,
+        float_a_at_step,
+        float_b_at_step,
+        float_spread_df_at_step,
         tree_call_value,
         tree_put_value,
     ) = _map_flows_to_tree(
@@ -407,14 +520,16 @@ def fixed_to_floating_binomial_tree(
         fixed_cpn_flows,
         float_start_times,
         float_end_times,
+        float_index_start_times,
+        float_index_end_times,
         float_alphas,
+        float_margin,
         call_times,
-        call_prices,
+        call_dirty_prices,
         put_times,
-        put_prices,
+        put_dirty_prices,
         face,
         credit_spread,
-        maturity_step,
         num_time_steps,
         dt,
         tree_times,
@@ -425,16 +540,14 @@ def fixed_to_floating_binomial_tree(
     opt_values = np.zeros((num_time_steps, num_nodes))
     bond_values = np.zeros((num_time_steps, num_nodes))
 
-    # Terminal payoff at maturity
+    # Terminal payoff at maturity: exercise against the principal, then the
+    # coupons paid at maturity
     m = maturity_step
-    vcall = tree_call_value[m]
-    vput = tree_put_value[m]
-    vhold = (1.0 + fixed_tree_flows[m]) * face
-    vclean = vhold - accrued[m]
-    value = min(max(vclean, vput), vcall) + accrued[m]
+    flow = fixed_tree_flows[m] * face
+    value = min(max(face, tree_put_value[m]), tree_call_value[m]) + flow
 
     for k in range(0, m + 1):
-        bond_values[m, k] = vhold
+        bond_values[m, k] = face + flow
         opt_values[m, k] = value
 
     # Backward induction from maturity to the valuation date
@@ -447,12 +560,14 @@ def fixed_to_floating_binomial_tree(
         has_float_reset = n_end > m
         if has_float_reset:
             p_rf = zcb_binomial_tree(m, n_end, r_t, dt)
-            spread_df = np.exp(-credit_spread * (n_end - m) * dt)
-            alpha_f = float_alpha_at_step[m]
+            a_f = float_a_at_step[m]
+            b_f = float_b_at_step[m]
+            spread_df = float_spread_df_at_step[m]
         else:
             p_rf = np.zeros(1)
+            a_f = 0.0
+            b_f = 0.0
             spread_df = 1.0
-            alpha_f = 0.0
 
         for k in range(0, m + 1):
             df = np.exp(-(r_t[m, k] + credit_spread) * dt)
@@ -460,17 +575,12 @@ def fixed_to_floating_binomial_tree(
             v_hold = 0.5 * (opt_values[m + 1, k + 1] + opt_values[m + 1, k]) * df
 
             if has_float_reset:
-                p_val = p_rf[k]
-                float_pv = spread_df * (1.0 - p_val + float_margin * alpha_f * p_val) * face
+                float_pv = spread_df * (a_f - b_f * p_rf[k]) * face
                 v_pure += float_pv
                 v_hold += float_pv
 
-            v_pure += flow
-            v_hold += flow
-
-            v_clean = v_hold - accrued[m]
-            opt_values[m, k] = min(max(v_clean, vput), vcall) + accrued[m]
-            bond_values[m, k] = v_pure
+            opt_values[m, k] = min(max(v_hold, vput), vcall) + flow
+            bond_values[m, k] = v_pure + flow
 
     return (opt_values[0, 0], bond_values[0, 0])
 
@@ -490,15 +600,20 @@ def value_fixed_to_floating_tree(
     float_alphas: np.ndarray,
     float_margin: float,
     call_times: np.ndarray,
-    call_prices: np.ndarray,
+    call_dirty_prices: np.ndarray,
     put_times: np.ndarray,
-    put_prices: np.ndarray,
+    put_dirty_prices: np.ndarray,
     face: float = 100.0,
     credit_spread: float = 0.0,
+    float_index_start_times: np.ndarray | None = None,
+    float_index_end_times: np.ndarray | None = None,
 ) -> tuple[float, float]:
     """Build the short-rate tree of model out to t_mat on the discount
     factors (df_times, df_values) and value a callable/puttable
     fixed-to-floating bond on it.
+
+    Call and put prices are dirty prices. The index start and end times of
+    the floating periods default to their start and end times.
 
     The bond is valued on trees of model.num_time_steps and
     model.num_time_steps + 1 steps and the two results are averaged, which
@@ -508,25 +623,51 @@ def value_fixed_to_floating_tree(
     Returns (dirty_price_with_option, dirty_price_pure) in the units of face.
     """
 
+    float_start_times = np.asarray(float_start_times, dtype=float)
+    float_end_times = np.asarray(float_end_times, dtype=float)
+    if float_index_start_times is None:
+        float_index_start_times = float_start_times
+    if float_index_end_times is None:
+        float_index_end_times = float_end_times
+    float_index_start_times = np.asarray(float_index_start_times, dtype=float)
+    float_index_end_times = np.asarray(float_index_end_times, dtype=float)
+
+    if not (
+        len(float_start_times)
+        == len(float_end_times)
+        == len(float_alphas)
+        == len(float_index_start_times)
+        == len(float_index_end_times)
+    ):
+        raise FinError("The floating period arrays must have the same length.")
+    if len(call_times) != len(call_dirty_prices) or len(put_times) != len(put_dirty_prices):
+        raise FinError("Each exercise time needs an exercise price.")
+
+    flows = (
+        fixed_cpn_times,
+        fixed_cpn_flows,
+        float_start_times,
+        float_end_times,
+        float_index_start_times,
+        float_index_end_times,
+        float_alphas,
+        float_margin,
+        call_times,
+        call_dirty_prices,
+        put_times,
+        put_dirty_prices,
+        face,
+        credit_spread,
+        t_mat,
+    )
+
     if isinstance(model, (HWTree, BKTree)):
 
         def _run_tree() -> tuple[float, float]:
             model.build_tree(t_mat, df_times, df_values)
             r_t = model.r_t if isinstance(model, HWTree) else model.rt
             return fixed_to_floating_trinomial_tree(
-                fixed_cpn_times,
-                fixed_cpn_flows,
-                float_start_times,
-                float_end_times,
-                float_alphas,
-                float_margin,
-                call_times,
-                call_prices,
-                put_times,
-                put_prices,
-                face,
-                credit_spread,
-                t_mat,
+                *flows,
                 model.pu,
                 model.pm,
                 model.pd,
@@ -542,19 +683,7 @@ def value_fixed_to_floating_tree(
         def _run_tree() -> tuple[float, float]:
             model.build_tree(t_mat, df_times, df_values)
             return fixed_to_floating_binomial_tree(
-                fixed_cpn_times,
-                fixed_cpn_flows,
-                float_start_times,
-                float_end_times,
-                float_alphas,
-                float_margin,
-                call_times,
-                call_prices,
-                put_times,
-                put_prices,
-                face,
-                credit_spread,
-                t_mat,
+                *flows,
                 model.rt,
                 model._dt,
                 model._tree_times,

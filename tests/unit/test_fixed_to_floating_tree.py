@@ -198,11 +198,14 @@ def test_value_uses_the_rollback_of_the_tree_type():
     df_times, df_values = _flat_dfs()
     cpn_times, cpn_flows = _annual_fixed_flows(0.05, 2.0)
     starts, ends, alphas = _quarterly_float_periods(2.0)
-    flows = (cpn_times, cpn_flows, starts, ends, alphas, 0.01)
+    flows = (cpn_times, cpn_flows, starts, ends, starts, ends, alphas, 0.01)
     options = (np.array([3.0]), np.array([100.0]), EMPTY, EMPTY, 100.0, 0.005)
+    wrapper_flows = (cpn_times, cpn_flows, starts, ends, alphas, 0.01)
 
     hw = HWTree(0.01, 0.05, 40)
-    value = value_fixed_to_floating_tree(hw, T_MAT, df_times, df_values, *flows, *options)
+    value = value_fixed_to_floating_tree(
+        hw, T_MAT, df_times, df_values, *wrapper_flows, *options
+    )
     assert hw.num_time_steps == 40
 
     results = []
@@ -228,7 +231,9 @@ def test_value_uses_the_rollback_of_the_tree_type():
     assert value == pytest.approx(tuple(expected), abs=1e-12)
 
     bdt = BDTTree(0.20, 40)
-    value = value_fixed_to_floating_tree(bdt, T_MAT, df_times, df_values, *flows, *options)
+    value = value_fixed_to_floating_tree(
+        bdt, T_MAT, df_times, df_values, *wrapper_flows, *options
+    )
     assert bdt.num_time_steps == 40
     results = []
     for num_time_steps in (40, 41):
@@ -269,3 +274,146 @@ def test_unknown_model_raises():
             EMPTY,
             EMPTY,
         )
+
+
+########################################################################################
+
+
+def _sloped_dfs(t_mat=T_MAT):
+    """Discount factors of a curve whose zero rate rises from 3% to 5%."""
+    df_times = np.linspace(0.0, t_mat + 1.0, 121)
+    zero_rates = 0.03 + 0.02 * df_times / (t_mat + 1.0)
+    return df_times, np.exp(-zero_rates * df_times)
+
+
+def _curve_df(dfs, t):
+    """Discount factor of the curve (flat forward rates between its times)."""
+    return np.exp(np.interp(t, dfs[0], np.log(dfs[1])))
+
+
+def _value(
+    model,
+    floats=(EMPTY, EMPTY, EMPTY),
+    fixed=(EMPTY, EMPTY),
+    calls=(EMPTY, EMPTY),
+    puts=(EMPTY, EMPTY),
+    margin=0.0,
+    index=(None, None),
+    dfs=None,
+):
+    df_times, df_values = _flat_dfs() if dfs is None else dfs
+    return value_fixed_to_floating_tree(
+        model,
+        T_MAT,
+        df_times,
+        df_values,
+        *fixed,
+        *floats,
+        margin,
+        *calls,
+        *puts,
+        100.0,
+        0.0,
+        *index,
+    )
+
+
+@pytest.mark.parametrize("model", _models(), ids=["HW", "BK", "BDT"])
+def test_floating_periods_off_the_tree_steps_keep_their_forward_value(model):
+    """On a sloped curve, floating periods whose start, payment and index
+    dates are not on tree steps, and whose index dates differ from the
+    payment dates, are worth their forward value with no options."""
+
+    dfs = _sloped_dfs()
+    starts = np.arange(0.013, T_MAT - 0.2, 0.25)
+    ends = starts + 0.251
+    ends[-1] = T_MAT
+    index_starts = starts - 0.004
+    index_ends = ends - 0.006
+    alphas = np.full(len(starts), 0.2528)
+    margin = 0.012
+
+    _, v_pure = _value(
+        model,
+        floats=(starts, ends, alphas),
+        margin=margin,
+        index=(index_starts, index_ends),
+        dfs=dfs,
+    )
+
+    index_growth = _curve_df(dfs, index_starts) / _curve_df(dfs, index_ends)
+    fwd = np.sum(_curve_df(dfs, ends) * (index_growth - 1.0 + margin * alphas))
+    assert v_pure == pytest.approx(100.0 * (fwd + _curve_df(dfs, T_MAT)), abs=1e-6)
+
+
+@pytest.mark.parametrize("model", _models(), ids=["HW", "BK", "BDT"])
+def test_exercise_inside_a_floating_period_raises(model):
+    """The whole floating coupon is valued at the reset, so a call between
+    reset and payment would keep a coupon that the holder does not get."""
+
+    starts, ends, alphas = _quarterly_float_periods(0.0)
+    with pytest.raises(FinError, match="inside a floating coupon period"):
+        _value(model, floats=(starts, ends, alphas), calls=(np.array([1.1]), np.array([100.0])))
+    with pytest.raises(FinError, match="inside a floating coupon period"):
+        _value(model, floats=(starts, ends, alphas), puts=(np.array([2.6]), np.array([100.0])))
+
+    # On a coupon date it is fine
+    v_opt, v_pure = _value(
+        model, floats=(starts, ends, alphas), calls=(np.array([1.0]), np.array([99.0]))
+    )
+    assert v_opt < v_pure
+
+
+@pytest.mark.parametrize("model_type", [HWTree, BDTTree])
+def test_tree_too_coarse_for_the_schedule_raises(model_type):
+    def coarse():
+        return HWTree(0.01, 0.05, 10) if model_type is HWTree else BDTTree(0.20, 10)
+
+    # Monthly floating periods on a tree with steps of about half a year
+    starts = np.arange(0.0, T_MAT - 1e-9, 1.0 / 12.0)
+    ends = starts + 1.0 / 12.0
+    alphas = np.full(len(starts), 1.0 / 12.0)
+    with pytest.raises(FinError, match="same tree time step"):
+        _value(coarse(), floats=(starts, ends, alphas))
+
+    # A single floating period shorter than one step
+    with pytest.raises(FinError, match="starts and ends on the same tree time step"):
+        _value(coarse(), floats=(np.array([1.0]), np.array([1.1]), np.array([0.1])))
+
+    # Two call dates, or two put dates, on one step
+    two = (np.array([2.0, 2.05]), np.array([100.0, 100.0]))
+    with pytest.raises(FinError, match="Two call dates"):
+        _value(coarse(), calls=two)
+    with pytest.raises(FinError, match="Two put dates"):
+        _value(coarse(), puts=two)
+
+    # A coupon paid after a call date but on the same step would be received
+    # on exercise
+    fixed = _annual_fixed_flows(0.05)
+    with pytest.raises(FinError, match="coupon paid after an exercise date"):
+        _value(coarse(), fixed=fixed, calls=(np.array([0.95]), np.array([100.0])))
+
+    # With enough steps all of these are accepted
+    fine = HWTree(0.01, 0.05, 200) if model_type is HWTree else BDTTree(0.20, 200)
+    _value(fine, floats=(starts, ends, alphas))
+    _value(fine, fixed=fixed, calls=(np.array([0.95, 2.0, 2.05]), np.full(3, 100.0)))
+
+
+@pytest.mark.parametrize("model", _models(200), ids=["HW", "BK", "BDT"])
+def test_certain_exercise_pays_the_dirty_price_on_the_exercise_date(model):
+    """A call far below the bond's value is exercised for sure on its date,
+    so the value is the dirty call price and the coupons before it,
+    discounted from their own dates, even when the date is not a tree step."""
+
+    dfs = _sloped_dfs()
+    fixed = _annual_fixed_flows(0.05)
+    t_call, dirty_call = 1.37, 80.0 + 1.85
+
+    calls = (np.array([t_call]), np.array([dirty_call]))
+    v_opt, _ = _value(model, fixed=fixed, calls=calls, dfs=dfs)
+
+    expected = 100.0 * 0.05 * _curve_df(dfs, 1.0) + dirty_call * _curve_df(dfs, t_call)
+
+    # BK and BDT fit the curve numerically, to a few parts in a million here;
+    # without moving the call price to its tree step the error is about 0.005
+    assert v_opt == pytest.approx(expected, abs=5e-4)
