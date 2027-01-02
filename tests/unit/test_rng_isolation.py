@@ -10,12 +10,7 @@ from financepy.market.curves.flat_discount_curve import FlatDiscountCurve
 from financepy.models import cir_montecarlo
 from financepy.models import vasicek_mc
 from financepy.models.black_scholes import BlackScholes
-from financepy.models.black_scholes_mc import (
-    _PARALLEL_BLOCK_SIZE,
-    _block_seed,
-    _standard_normal_parallel,
-    value_mc_nonumba_nonumpy,
-)
+from financepy.models.black_scholes_mc import value_mc_nonumba_nonumpy
 from financepy.models.black_scholes_mc_tests import value_mc1, value_mc2
 from financepy.models.cev import CEV
 from financepy.models.equity_lsmc import BoundaryFitTypes, equity_lsmc
@@ -24,6 +19,7 @@ from financepy.models.heston import Heston
 from financepy.models.lmm_mc import lmm_simulate_fwds_1f
 from financepy.models.lmm_mc import lmm_simulate_fwds_mf
 from financepy.models.lmm_mc import lmm_simulate_fwds_nf
+from financepy.models.parallel_rng import PARALLEL_BLOCK_SIZE
 from financepy.models.process_simulator import CIRNumericalSchemeTypes
 from financepy.models.process_simulator import HestonNumericalSchemeTypes
 from financepy.models.process_simulator import ProcessSimulator, ProcessTypes
@@ -389,45 +385,10 @@ assert random.random() == random.Random(98765).random()
     assert result.returncode == 0, result.stderr
 
 
-def test_parallel_block_seeds_are_unique_and_non_overlapping():
-    num_blocks = 1000
-    seeds_a = [_block_seed(42, b) for b in range(num_blocks)]
-    seeds_b = [_block_seed(43, b) for b in range(num_blocks)]
-
-    assert len(set(seeds_a)) == num_blocks
-    assert len(set(seeds_b)) == num_blocks
-    assert set(seeds_a).isdisjoint(set(seeds_b))
-
-
-@pytest.mark.parametrize(
-    "num_paths",
-    [
-        2,
-        _PARALLEL_BLOCK_SIZE - 1,
-        _PARALLEL_BLOCK_SIZE,
-        _PARALLEL_BLOCK_SIZE + 1,
-        3 * _PARALLEL_BLOCK_SIZE + 17,
-    ],
-)
-def test_standard_normal_parallel_identical_across_thread_counts(num_paths):
-    orig_threads = numba.get_num_threads()
-    thread_counts = sorted({1, min(2, orig_threads), orig_threads})
-    try:
-        draws = []
-        for n_threads in thread_counts:
-            numba.set_num_threads(n_threads)
-            draws.append(_standard_normal_parallel(num_paths, 42))
-    finally:
-        numba.set_num_threads(orig_threads)
-
-    for draw in draws[1:]:
-        np.testing.assert_array_equal(draws[0], draw)
-
-
 def test_value_mc_numba_parallel_reproducible_across_calls_and_threads():
     orig_threads = numba.get_num_threads()
     thread_counts = sorted({1, min(2, orig_threads), orig_threads})
-    num_paths = 2 * _PARALLEL_BLOCK_SIZE + 123
+    num_paths = 2 * PARALLEL_BLOCK_SIZE + 123
     try:
         results = []
         for n_threads in thread_counts:

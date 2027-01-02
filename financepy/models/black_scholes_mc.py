@@ -24,6 +24,7 @@ import numpy as np
 from numba import njit, prange
 from ..utils.global_types import OptionTypes
 from ..models.sobol import get_gaussian_sobol
+from ..models.parallel_rng import get_gaussian_parallel
 from ..utils.stats import std_err
 from ..utils.error import FinError
 
@@ -438,49 +439,6 @@ def value_mc_numba_noanti(
 ########################################################################################
 
 
-_PARALLEL_BLOCK_SIZE = 4096
-
-
-@njit(cache=True)
-def _block_seed(seed: int, block_idx: int) -> int:
-    """Derive a 32-bit block seed from (seed, block_idx) via MurmurHash3 fmix32.
-
-    Every step is bijective on uint32, so block seeds are unique within a run
-    and nearby user seeds do not produce overlapping seed ranges.
-    """
-    x = np.uint32(seed) * np.uint32(0x9E3779B1) ^ np.uint32(block_idx)
-    x ^= x >> np.uint32(16)
-    x *= np.uint32(0x85EBCA6B)
-    x ^= x >> np.uint32(13)
-    x *= np.uint32(0xC2B2AE35)
-    x ^= x >> np.uint32(16)
-    return int(x)
-
-
-@njit(cache=True, parallel=True)
-def _standard_normal_parallel(num_paths: int, seed: int) -> np.ndarray:
-    """Draw standard normal variates in independently seeded fixed-size blocks.
-
-    The returned array is bit-for-bit identical for any Numba thread count.
-    """
-    g = np.empty(num_paths, dtype=np.float64)
-    num_blocks = (num_paths + _PARALLEL_BLOCK_SIZE - 1) // _PARALLEL_BLOCK_SIZE
-
-    for b in prange(num_blocks):
-        np.random.seed(_block_seed(seed, b))
-        start = b * _PARALLEL_BLOCK_SIZE
-        end = start + _PARALLEL_BLOCK_SIZE
-        if end > num_paths:
-            end = num_paths
-        for i in range(start, end):
-            g[i] = np.random.standard_normal()
-
-    return g
-
-
-########################################################################################
-
-
 @njit(cache=True, fastmath=True, parallel=True)
 def value_mc_numba_parallel(
     s: float,
@@ -496,11 +454,12 @@ def value_mc_numba_parallel(
 ) -> tuple[float, float]:
     """Black-Scholes Monte Carlo valuation using Numba parallelisation.
 
-    Random variates are drawn in fixed-size independently seeded blocks, so the
-    underlying Gaussian draws are bit-for-bit identical for any thread count.
-    The returned value and standard error are reproducible for a given seed and
-    agree to floating-point rounding across different thread counts because
-    parallel reductions depend on thread partitioning.
+    The random numbers come from get_gaussian_parallel in parallel_rng.py,
+    which draws them in seeded blocks on the worker threads of Numba, so they
+    are the same for any number of threads. The value and standard error are
+    the same on every call with the same seed and number of threads, and agree
+    to rounding for different numbers of threads, because the sums of the
+    parallel loops depend on how the paths are split between the threads.
 
     Returns
     -------
@@ -527,7 +486,7 @@ def value_mc_numba_parallel(
     if use_sobol == 1:
         g = get_gaussian_sobol(num_paths, 1)[:, 0]
     else:
-        g = _standard_normal_parallel(num_paths, seed)
+        g = get_gaussian_parallel(num_paths, 1, seed)[:, 0]
 
     ss = s * np.exp((mu - v2 / 2.0) * t)
 
