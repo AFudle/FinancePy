@@ -10,6 +10,7 @@ from financepy.models.cva import (
     CollateralAgreement,
     CounterpartyValuationAdjustment,
     ExposureProfile,
+    _first_to_default_probs,
 )
 from financepy.products.credit.cds import CDS
 from financepy.products.rates.ibor_swap import IborSwap
@@ -324,3 +325,180 @@ def test_limiting_cases_and_input_validation():
     assert "CollateralAgreement" in repr(CollateralAgreement())
     assert "ExposureProfile" in repr(ExposureProfile(START_DT, dts, mtm))
     assert "CounterpartyValuationAdjustment" in repr(CounterpartyValuationAdjustment(0.4))
+
+
+########################################################################################
+# First-to-default with competing hazard rates
+
+
+def test_bilateral_single_period_counts_defaults_of_both_parties():
+    """Equal 10% hazard rates, 40% recovery, exposure 100, no discounting and
+    one one-year period: the counterparty defaults first with probability
+    0.5 * (1 - exp(-0.2)), so CVA = 0.6 * 100 * 0.5 * (1 - exp(-0.2)) =
+    5.438077. Weighting its marginal default probability by the survival of
+    the other party to the end of the period gave 5.166400."""
+
+    dts = [START_DT.add_days(365)]
+    engine = CounterpartyValuationAdjustment(0.40, own_recovery_rate=0.40)
+    res = engine.bilateral_cva(
+        START_DT,
+        dts,
+        [100.0],
+        [100.0],
+        flat_discount(),
+        flat_survival(0.10),
+        flat_survival(0.10),
+        discounted=True,
+    )
+
+    expected = 0.6 * 100.0 * 0.5 * (1.0 - exp(-0.2))
+    assert expected == pytest.approx(5.438077, abs=1e-6)
+    assert res["cva"] == pytest.approx(expected, abs=1e-9)
+    assert res["dva"] == pytest.approx(expected, abs=1e-9)
+    assert res["bcva"] == pytest.approx(0.0, abs=1e-12)
+
+
+@pytest.mark.parametrize("days_per_period", [1, 73, 365])
+def test_bilateral_is_exact_on_any_grid_for_constant_hazards(days_per_period):
+    """With constant hazard rates, constant exposures and no discounting,
+    the first-to-default probabilities of each period add up to the
+    continuous-time result, so the grid does not matter."""
+
+    t_days = 3 * 365
+    dts = [START_DT.add_days(d) for d in range(days_per_period, t_days + 1, days_per_period)]
+    lambda_c, lambda_i = 0.05, 0.02
+    engine = CounterpartyValuationAdjustment(0.40, own_recovery_rate=0.30)
+    res = engine.bilateral_cva(
+        START_DT,
+        dts,
+        np.full(len(dts), 100.0),
+        np.full(len(dts), 60.0),
+        flat_discount(),
+        flat_survival(lambda_c),
+        flat_survival(lambda_i),
+        discounted=True,
+    )
+
+    total = lambda_c + lambda_i
+    p_any = 1.0 - exp(-total * 3.0)
+    assert res["cva"] == pytest.approx(0.6 * 100.0 * lambda_c / total * p_any, rel=1e-12)
+    assert res["dva"] == pytest.approx(0.7 * 60.0 * lambda_i / total * p_any, rel=1e-12)
+
+
+def test_first_to_default_probabilities_limiting_cases():
+    # No default risk in the period
+    assert _first_to_default_probs(0.9, 0.9, 0.8, 0.8) == (0.0, 0.0)
+    # Only one party can default: it defaults first whenever it defaults
+    p_c, p_i = _first_to_default_probs(0.9, 0.8, 0.7, 0.7)
+    assert p_c == pytest.approx(0.7 * (0.9 - 0.8), abs=1e-15)
+    assert p_i == 0.0
+    # Certain default of the counterparty within the period
+    p_c, p_i = _first_to_default_probs(0.5, 0.0, 1.0, 0.9)
+    assert p_c == pytest.approx(0.5, abs=1e-15)
+    assert p_i == 0.0
+    # A party that has already defaulted for sure
+    assert _first_to_default_probs(0.0, 0.0, 1.0, 0.9) == (0.0, 0.0)
+    # The two probabilities add up to the probability of a first default
+    p_c, p_i = _first_to_default_probs(0.9, 0.85, 0.95, 0.9)
+    assert p_c + p_i == pytest.approx(0.9 * 0.95 - 0.85 * 0.9, abs=1e-15)
+    assert p_c > p_i
+
+
+########################################################################################
+# Effective EE and EPE
+
+
+def _deterministic_profile(values, days):
+    dts = [START_DT.add_days(d) for d in days]
+    mtm = np.tile(np.asarray(values, dtype=float), (3, 1))
+    return ExposureProfile(START_DT, dts, mtm), dts
+
+
+DAYS = [91, 182, 273, 365, 456, 547]
+VALUES = [10.0, 30.0, 20.0, 15.0, 50.0, 60.0]
+
+
+def test_basel_effective_ee_starts_from_current_exposure():
+    profile, _ = _deterministic_profile(VALUES, DAYS)
+
+    # The general measure starts from the first exposure date
+    assert np.array_equal(profile.effective_ee(), [10.0, 30.0, 30.0, 30.0, 50.0, 60.0])
+    # The Basel measure starts from the current exposure
+    assert np.array_equal(profile.basel_effective_ee(40.0), [40.0] * 4 + [50.0, 60.0])
+    assert np.array_equal(profile.basel_effective_ee(5.0), profile.effective_ee())
+
+    with pytest.raises(FinError, match="Current exposure"):
+        profile.basel_effective_ee(-1.0)
+
+
+def test_basel_eepe_averages_over_the_first_year_or_to_maturity():
+    profile, _ = _deterministic_profile(VALUES, DAYS)
+
+    # First year only (3 Feb 2026 is the fourth exposure date)
+    assert profile.basel_eepe(40.0) == pytest.approx(40.0, abs=1e-12)
+    expected = (10.0 * 91 + 30.0 * 91 + 30.0 * 91 + 30.0 * 92) / 365
+    assert profile.basel_eepe(5.0) == pytest.approx(expected, abs=1e-12)
+
+    # Netting set maturing before one year: average to maturity, including
+    # the partial period (182, 200] days with the value of day 273
+    maturity_dt = START_DT.add_days(200)
+    expected = (10.0 * 91 + 30.0 * 91 + 30.0 * 18) / 200
+    assert profile.basel_eepe(5.0, maturity_dt) == pytest.approx(expected, abs=1e-12)
+
+    # Without maturity_dt, a profile shorter than a year ends the horizon
+    short, _ = _deterministic_profile(VALUES[:2], DAYS[:2])
+    assert short.basel_eepe(5.0) == pytest.approx((10.0 * 91 + 30.0 * 91) / 182, abs=1e-12)
+
+    # The general eepe averages over the whole profile by default
+    eee = profile.effective_ee()
+    weights = np.diff([0] + DAYS)
+    assert profile.eepe() == pytest.approx(np.dot(eee, weights) / 547, abs=1e-12)
+
+
+def test_time_average_includes_the_partial_period_to_the_horizon():
+    profile, dts = _deterministic_profile(VALUES, DAYS)
+
+    # 300 days: full periods to day 273, then 27 days of the day-365 value
+    horizon_dt = START_DT.add_days(300)
+    expected = (10.0 * 91 + 30.0 * 91 + 20.0 * 91 + 15.0 * 27) / 300
+    assert profile.epe(horizon_dt) == pytest.approx(expected, abs=1e-12)
+
+    # Within the first period the average is the first value
+    assert profile.epe(START_DT.add_days(30)) == pytest.approx(10.0, abs=1e-12)
+    # On an exposure date nothing of the next period is included
+    assert profile.epe(dts[1]) == pytest.approx((10.0 * 91 + 30.0 * 91) / 182, abs=1e-12)
+
+    with pytest.raises(FinError, match="after the last exposure date"):
+        profile.epe(dts[-1].add_days(1))
+    with pytest.raises(FinError, match="after the valuation date"):
+        profile.epe(START_DT)
+
+
+########################################################################################
+# Incremental aggregation
+
+
+def test_trades_are_aggregated_incrementally_from_any_iterable():
+    rng = np.random.default_rng(11)
+    dts = annual_grid(3)
+    trades = [rng.normal(0.0, 50.0, size=(500, len(dts))) for _ in range(5)]
+
+    for netting in (True, False):
+        from_list = ExposureProfile(START_DT, dts, trades, netting=netting)
+        from_generator = ExposureProfile(START_DT, dts, (t for t in trades), netting=netting)
+        assert from_generator.num_trades == 5
+        assert np.allclose(from_generator.positive_exposures, from_list.positive_exposures)
+        assert np.allclose(from_generator.negative_exposures, from_list.negative_exposures)
+
+    netted = ExposureProfile(START_DT, dts, trades)
+    assert np.allclose(netted.positive_exposures, np.maximum(np.sum(trades, axis=0), 0.0))
+
+    # The input arrays are not changed by the running sum
+    copy_0 = trades[0].copy()
+    ExposureProfile(START_DT, dts, trades)
+    assert np.array_equal(trades[0], copy_0)
+
+    with pytest.raises(FinError, match="cannot be empty"):
+        ExposureProfile(START_DT, dts, (t for t in []))
+    with pytest.raises(FinError, match="same shape"):
+        ExposureProfile(START_DT, dts, [trades[0], trades[1][:10]])

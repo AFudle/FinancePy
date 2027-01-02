@@ -2,8 +2,8 @@
 # Copyright (C) 2018-2026 Dominic O'Kane
 ##############################################################################
 
-from collections.abc import Sequence
-from math import isfinite, isnan
+from collections.abc import Iterable, Sequence
+from math import inf, isfinite, isnan, log
 
 import numpy as np
 
@@ -143,18 +143,29 @@ class CollateralAgreement:
 class ExposureProfile:
     """Pathwise counterparty exposure profile for a single trade or portfolio.
 
-    Accepts either one 2D MtM array of shape ``(num_paths, num_dates)`` or a
-    sequence of per-trade 2D arrays of identical shape. Under ``netting=True``,
-    trade values are summed pathwise before flooring at zero and applying any
-    ``CollateralAgreement``. Under ``netting=False``, positive and negative
-    exposures are floored per trade and then summed.
+    Accepts either one 2D MtM array of shape ``(num_paths, num_dates)`` or an
+    iterable (a list or a generator) of per-trade 2D arrays of identical
+    shape. Under ``netting=True``, trade values are summed pathwise before
+    flooring at zero and applying any ``CollateralAgreement``. Under
+    ``netting=False``, positive and negative exposures are floored per trade
+    and then summed.
+
+    The trades must be valued on the same scenarios: row p of every array is
+    the same market path, on the same exposure dates. Netting and the
+    collateral calculation add the trades path by path, so arrays simulated
+    with different random numbers or path orderings give meaningless netted
+    exposures, and this cannot be detected from the arrays.
+
+    The trades are aggregated one at a time, so only the running sums and the
+    current trade are held in memory, and a generator can produce the trade
+    arrays on demand for a large portfolio.
     """
 
     def __init__(
         self,
         value_dt: Date,
         exposure_dts: Sequence[Date],
-        mtm_paths: np.ndarray | Sequence[np.ndarray],
+        mtm_paths: np.ndarray | Iterable[np.ndarray],
         netting: bool = True,
         collateral: CollateralAgreement | None = None,
     ) -> None:
@@ -166,51 +177,61 @@ class ExposureProfile:
         if not self.netting and collateral is not None:
             raise FinError("Collateral agreement requires netting=True.")
 
-        trades = self._normalize_mtm_paths(mtm_paths, len(self.exposure_dts))
+        n_dts = len(self.exposure_dts)
+        trades = [mtm_paths] if isinstance(mtm_paths, np.ndarray) else mtm_paths
 
-        if self.netting:
-            net_mtm = np.sum(trades, axis=0)
+        net_mtm = None
+        pos_sum = None
+        neg_sum = None
+        shape = None
+        num_trades = 0
+
+        for arr_in in trades:
+            arr = self._validate_trade(arr_in, n_dts)
+            if shape is not None and arr.shape != shape:
+                raise FinError("All trade MtM path arrays must have the same shape.")
+            shape = arr.shape
+
+            if self.netting:
+                if net_mtm is None:
+                    net_mtm = arr.copy()
+                else:
+                    net_mtm += arr
+            elif pos_sum is None:
+                pos_sum = np.maximum(arr, 0.0)
+                neg_sum = np.maximum(-arr, 0.0)
+            else:
+                pos_sum += np.maximum(arr, 0.0)
+                neg_sum += np.maximum(-arr, 0.0)
+            num_trades += 1
+
+        if net_mtm is not None:
             if collateral is not None:
                 net_mtm = collateral.apply(net_mtm)
             self.positive_exposures = np.maximum(net_mtm, 0.0)
             self.negative_exposures = np.maximum(-net_mtm, 0.0)
+        elif pos_sum is not None and neg_sum is not None:
+            self.positive_exposures = pos_sum
+            self.negative_exposures = neg_sum
         else:
-            self.positive_exposures = np.sum([np.maximum(t, 0.0) for t in trades], axis=0)
-            self.negative_exposures = np.sum([np.maximum(-t, 0.0) for t in trades], axis=0)
+            raise FinError("mtm_paths cannot be empty.")
 
+        self.num_trades = num_trades
         self.ee = np.mean(self.positive_exposures, axis=0)
         self.ene = np.mean(self.negative_exposures, axis=0)
 
     @staticmethod
-    def _normalize_mtm_paths(
-        mtm_paths: np.ndarray | Sequence[np.ndarray], n_dts: int
-    ) -> list[np.ndarray]:
-        if isinstance(mtm_paths, np.ndarray):
-            raw_list = [mtm_paths]
-        else:
-            raw_list = list(mtm_paths)
-            if not raw_list:
-                raise FinError("mtm_paths cannot be empty.")
-
-        trades: list[np.ndarray] = []
-        expected_shape = None
-        for arr_in in raw_list:
-            arr = np.asarray(arr_in, dtype=float)
-            if arr.ndim != 2:
-                raise FinError("Each MtM path array must be 2D (num_paths, num_dates).")
-            if arr.shape[0] < 1:
-                raise FinError("MtM path array must have at least one path.")
-            if arr.shape[1] != n_dts:
-                raise FinError("MtM path array columns must match exposure_dts length.")
-            if not np.all(np.isfinite(arr)):
-                raise FinError("MtM path array must contain only finite values.")
-            if expected_shape is None:
-                expected_shape = arr.shape
-            elif arr.shape != expected_shape:
-                raise FinError("All trade MtM path arrays must have the same shape.")
-            trades.append(arr)
-
-        return trades
+    def _validate_trade(arr_in: np.ndarray, n_dts: int) -> np.ndarray:
+        arr = np.asarray(arr_in, dtype=float)
+        if arr.ndim != 2:
+            raise FinError("Each MtM path array must be 2D (num_paths, num_dates).")
+        if arr.shape[0] < 1:
+            raise FinError("MtM path array must have at least one path.")
+        if arr.shape[1] != n_dts:
+            raise FinError("MtM path array columns must match exposure_dts length.")
+        if not np.all(np.isfinite(arr)):
+            raise FinError("MtM path array must contain only finite values.")
+        return arr
 
     def pfe(self, quantile: float = 0.95) -> np.ndarray:
         """Potential Future Exposure at the given confidence level in (0, 1)."""
@@ -220,33 +241,80 @@ class ExposureProfile:
         return np.quantile(self.positive_exposures, quantile, axis=0)
 
     def effective_ee(self) -> np.ndarray:
-        """Non-decreasing Effective Expected Exposure (Basel III)."""
+        """Running maximum of EE over the exposure dates, starting from the
+        first exposure date. This is a general-purpose measure; see
+        basel_effective_ee for the Basel definition, which starts from the
+        current exposure."""
 
         return np.maximum.accumulate(self.ee)
 
-    def _time_average(self, values: np.ndarray, horizon_dt: Date | None) -> float:
-        if horizon_dt is None:
-            active_dts = self.exposure_dts
-        else:
-            if not isinstance(horizon_dt, Date):
-                raise FinError("horizon_dt must be a Date.")
-            active_dts = [dt for dt in self.exposure_dts if dt <= horizon_dt]
-            if not active_dts:
-                raise FinError("No exposure dates on or before horizon_dt.")
+    def basel_effective_ee(self, current_exposure: float) -> np.ndarray:
+        """Effective EE as defined for the Basel internal models method
+        (Basel Framework, CRE53): Effective EE at the valuation date is the
+        current exposure, and Effective EE(t_k) = max(Effective EE(t_{k-1}),
+        EE(t_k)). Returns the values on the exposure dates."""
 
-        times = np.array([0.0] + [(dt - self.value_dt) / G_DAYS_IN_YEAR for dt in active_dts])
-        dt_weights = np.diff(times)
-        return float(np.dot(values[: len(active_dts)], dt_weights) / times[-1])
+        ce = self._check_current_exposure(current_exposure)
+        return np.maximum(np.maximum.accumulate(self.ee), ce)
+
+    def _time_average(self, values: np.ndarray, horizon_dt: Date | None) -> float:
+        """Time-weighted average of values from the valuation date to
+        horizon_dt (the last exposure date if None).
+
+        The value on exposure date t_k applies to the interval (t_{k-1}, t_k],
+        with t_0 the valuation date, which is the weighting of the Basel
+        formula sum_k EffectiveEE(t_k) * (t_k - t_{k-1}). A horizon between
+        two exposure dates t_{k-1} < H < t_k includes the partial interval
+        (t_{k-1}, H] with the value on t_k."""
+
+        if horizon_dt is None:
+            horizon_dt = self.exposure_dts[-1]
+        elif not isinstance(horizon_dt, Date):
+            raise FinError("horizon_dt must be a Date.")
+
+        if horizon_dt <= self.value_dt:
+            raise FinError("horizon_dt must be after the valuation date.")
+        if horizon_dt > self.exposure_dts[-1]:
+            raise FinError("horizon_dt is after the last exposure date.")
+
+        times = np.array([0.0] + [(dt - self.value_dt) / G_DAYS_IN_YEAR for dt in self.exposure_dts])
+        horizon = (horizon_dt - self.value_dt) / G_DAYS_IN_YEAR
+        weights = np.clip(np.minimum(times[1:], horizon) - times[:-1], 0.0, None)
+        return float(np.dot(values, weights) / horizon)
 
     def epe(self, horizon_dt: Date | None = None) -> float:
-        """Time-weighted Expected Positive Exposure up to horizon_dt."""
+        """Time-weighted Expected Positive Exposure up to horizon_dt (the
+        last exposure date if None). See _time_average for the weighting."""
 
         return self._time_average(self.ee, horizon_dt)
 
     def eepe(self, horizon_dt: Date | None = None) -> float:
-        """Time-weighted Effective Expected Positive Exposure up to horizon_dt."""
+        """Time-weighted average of effective_ee up to horizon_dt (the last
+        exposure date if None). This is a general-purpose measure; see
+        basel_eepe for the regulatory Effective EPE."""
 
         return self._time_average(self.effective_ee(), horizon_dt)
+
+    def basel_eepe(self, current_exposure: float, maturity_dt: Date | None = None) -> float:
+        """Effective EPE as defined for the Basel internal models method
+        (Basel Framework, CRE53): the time-weighted average of
+        basel_effective_ee over the first year, or until the maturity of the
+        longest contract in the netting set if that is earlier. If maturity_dt is None, the last exposure date is taken as
+        that maturity. The profile must reach the horizon."""
+
+        ce = self._check_current_exposure(current_exposure)
+        horizon_dt = self.value_dt.add_years(1)
+        end_dt = self.exposure_dts[-1] if maturity_dt is None else maturity_dt
+        if not isinstance(end_dt, Date):
+            raise FinError("maturity_dt must be a Date.")
+        horizon_dt = min(horizon_dt, end_dt)
+        return self._time_average(self.basel_effective_ee(ce), horizon_dt)
+
+    @staticmethod
+    def _check_current_exposure(current_exposure: float) -> float:
+        if not isfinite(current_exposure) or current_exposure < 0.0:
+            raise FinError("Current exposure must be finite and non-negative.")
+        return float(current_exposure)
 
     def __repr__(self) -> str:
         s = label_to_string("OBJECT TYPE", type(self).__name__)
@@ -261,20 +329,74 @@ class ExposureProfile:
 ########################################################################################
 
 
+def _first_to_default_probs(
+    q_c_prev: float, q_c: float, q_i_prev: float, q_i: float
+) -> tuple[float, float]:
+    """Probabilities that the counterparty (C) or the institution (I)
+    defaults first within an interval (t_{i-1}, t_i], given the survival
+    probabilities of the two at the start and end of the interval.
+
+    The two default times are independent and each has a constant hazard
+    rate within the interval, lambda = -log(Q(t_i) / Q(t_{i-1})) / dt. The
+    probability that C defaults first within the interval is then
+
+        Q_C(t_{i-1}) * Q_I(t_{i-1}) * lambda_C / (lambda_C + lambda_I)
+            * (1 - exp(-(lambda_C + lambda_I) * dt))
+
+    and the same with C and I swapped for I. The interval length cancels,
+    so only the survival probabilities are needed. Unlike weighting each
+    marginal default probability by the other party's survival to t_i, this
+    counts the scenarios where both default within the interval."""
+
+    if q_c_prev <= 0.0 or q_i_prev <= 0.0:
+        return 0.0, 0.0
+
+    s_c = q_c / q_c_prev
+    s_i = q_i / q_i_prev
+    lambda_c = inf if s_c <= 0.0 else -log(s_c)
+    lambda_i = inf if s_i <= 0.0 else -log(s_i)
+    lambda_total = lambda_c + lambda_i
+
+    if lambda_total <= 0.0:
+        return 0.0, 0.0
+
+    if lambda_c == inf and lambda_i == inf:
+        weight_c = 0.5
+    elif lambda_c == inf:
+        weight_c = 1.0
+    elif lambda_i == inf:
+        weight_c = 0.0
+    else:
+        weight_c = lambda_c / lambda_total
+
+    p_first = q_c_prev * q_i_prev * (1.0 - s_c * s_i)
+    return p_first * weight_c, p_first * (1.0 - weight_c)
+
+
+########################################################################################
+
+
 class CounterpartyValuationAdjustment:
     """Product-agnostic Counterparty Valuation Adjustment (CVA / DVA / BCVA) engine.
 
     Integrates expected positive and negative exposures against counterparty
-    and own survival curves under the assumption of independence between market
-    exposures and default times (no wrong-way risk). Defaults within period
-    (t_{i-1}, t_i] are recognised at t_i:
+    and own survival curves. Defaults within period (t_{i-1}, t_i] are
+    recognised at t_i, with the exposure and discount factor of t_i:
 
         CVA = (1 - R_C) * sum_i (Q_C(t_{i-1}) - Q_C(t_i)) * D(0, t_i) * EE(t_i)
         DVA = (1 - R_I) * sum_i (Q_I(t_{i-1}) - Q_I(t_i)) * D(0, t_i) * ENE(t_i)
 
-    For bilateral CVA (Brigo & Capponi 2009; Gregory), each party's default
-    term is weighted by the other party's survival probability to t_i
-    (first-to-default), and BCVA = CVA_bilateral - DVA_bilateral.
+    For bilateral CVA (Brigo & Capponi 2009; Gregory), the default
+    probabilities are replaced by the probabilities that each party is the
+    first to default within the period, from competing constant hazard rates
+    in each period (see _first_to_default_probs), and BCVA = CVA_bilateral -
+    DVA_bilateral.
+
+    Assumptions: the market exposures are independent of the default times
+    (no wrong-way or right-way risk), and in the bilateral case the default
+    times of the counterparty and the institution are independent of each
+    other. The hazard rates are taken as constant between exposure dates, so
+    a coarse grid of exposure dates also coarsens the default timing.
     """
 
     def __init__(
@@ -292,6 +414,33 @@ class CounterpartyValuationAdjustment:
         self.recovery_rate = float(recovery_rate)
         self.own_recovery_rate = None if own_recovery_rate is None else float(own_recovery_rate)
 
+    @staticmethod
+    def _default_probs(
+        value_dt: Date,
+        dts: list[Date],
+        default_curve: CDSCurve | DiscountCurve,
+        other_curve: CDSCurve | DiscountCurve | None,
+    ) -> np.ndarray:
+        """Probability that the party of default_curve defaults in each
+        period (t_{i-1}, t_i] and, if other_curve is given, that it is the
+        first of the two parties to default."""
+
+        probs = np.zeros(len(dts))
+        q_prev = default_curve.survival_prob(value_dt)
+        q_other_prev = 1.0 if other_curve is None else other_curve.survival_prob(value_dt)
+
+        for k, dt in enumerate(dts):
+            q = default_curve.survival_prob(dt)
+            if other_curve is None:
+                probs[k] = q_prev - q
+            else:
+                q_other = other_curve.survival_prob(dt)
+                probs[k], _ = _first_to_default_probs(q_prev, q, q_other_prev, q_other)
+                q_other_prev = q_other
+            q_prev = q
+
+        return probs
+
     def _integrate(
         self,
         value_dt: Date,
@@ -303,16 +452,12 @@ class CounterpartyValuationAdjustment:
         other_curve: CDSCurve | DiscountCurve | None,
         discounted: bool,
     ) -> float:
-        prev_q = default_curve.survival_prob(value_dt)
+        probs = self._default_probs(value_dt, dts, default_curve, other_curve)
         expected_loss = 0.0
 
-        for dt, exp_val in zip(dts, exposures):
-            q = default_curve.survival_prob(dt)
-            pd = prev_q - q
-            prev_q = q
+        for k, (dt, exp_val) in enumerate(zip(dts, exposures)):
             df = 1.0 if discounted else discount_curve.df(dt)
-            surv_other = 1.0 if other_curve is None else other_curve.survival_prob(dt)
-            expected_loss += surv_other * pd * df * float(exp_val)
+            expected_loss += probs[k] * df * float(exp_val)
 
         return float((1.0 - recovery_rate) * expected_loss)
 
