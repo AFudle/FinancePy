@@ -14,16 +14,41 @@ from financepy.models.parallel_rng import (
 ########################################################################################
 
 
-def _fmix32_reference(seed, block_idx):
-    """block_seed in pure Python integers, modulo 2**32"""
-    mask = 0xFFFFFFFF
-    x = ((seed * 0x9E3779B1) & mask) ^ (block_idx & mask)
+MASK_32 = 0xFFFFFFFF
+
+
+def _fmix32(x):
     x ^= x >> 16
-    x = (x * 0x85EBCA6B) & mask
+    x = (x * 0x85EBCA6B) & MASK_32
     x ^= x >> 13
-    x = (x * 0xC2B2AE35) & mask
+    x = (x * 0xC2B2AE35) & MASK_32
     x ^= x >> 16
     return x
+
+
+def _fmix32_inverse(x):
+    x ^= x >> 16
+    x = (x * pow(0xC2B2AE35, -1, 2**32)) & MASK_32
+    x ^= (x >> 13) ^ (x >> 26)
+    x = (x * pow(0x85EBCA6B, -1, 2**32)) & MASK_32
+    x ^= x >> 16
+    return x
+
+
+def _first_key(seed):
+    return _fmix32((seed * 0x9E3779B1) & MASK_32)
+
+
+def _block_seed_reference(seed, block_idx):
+    """block_seed in pure Python integers, modulo 2**32"""
+    k1 = _first_key(seed)
+    k2 = _fmix32(k1 ^ 0x68E31DA4)
+    return _fmix32((_fmix32((block_idx & MASK_32) ^ k1) + k2) & MASK_32)
+
+
+def _seed_with_first_key(k1):
+    """The seed whose first key is k1"""
+    return (_fmix32_inverse(k1) * pow(0x9E3779B1, -1, 2**32)) & MASK_32
 
 
 def _thread_counts():
@@ -35,10 +60,10 @@ def _thread_counts():
 
 
 @pytest.mark.parametrize("seed", [0, 1, 42, 2**31, 2**32 - 1])
-def test_block_seed_is_fmix32_of_seed_and_block(seed):
+def test_block_seed_matches_pure_python_reference(seed):
     for block_idx in (0, 1, 2, 1000, 2**31, 2**32 - 1):
         value = block_seed(seed, block_idx)
-        assert value == _fmix32_reference(seed, block_idx)
+        assert value == _block_seed_reference(seed, block_idx)
         assert 0 <= value < 2**32
 
 
@@ -46,6 +71,44 @@ def test_block_seeds_of_a_run_are_unique():
     for seed in (0, 42, 43, 2**32 - 1):
         seeds = {block_seed(seed, b) for b in range(100_000)}
         assert len(seeds) == 100_000
+
+
+def test_fmix32_inverse():
+    for x in (0, 1, 12345, 2**31, 2**32 - 1):
+        assert _fmix32_inverse(_fmix32(x)) == x
+        assert _first_key(_seed_with_first_key(x)) == x
+
+
+def test_seeds_do_not_share_permuted_block_seeds():
+    """Seeds 0 and 244002641 gave the block seeds [0, 1364076727] and
+    [1364076727, 0] for two blocks (8,192 paths) when the block number was
+    XORed with seed * 0x9E3779B1 before the mixing, so their values were the
+    same up to rounding."""
+
+    a = [block_seed(0, b) for b in range(64)]
+    b = [block_seed(244002641, b) for b in range(64)]
+    assert not set(a) & set(b)
+
+
+@pytest.mark.parametrize("seed", [0, 1, 42, 2**31, 2**32 - 1])
+def test_seeds_with_related_keys_share_no_block_seed(seed):
+    """Seeds whose keys differ only in their low bits are the pairs that an
+    XOR of the block number and a key maps to the same block seeds in another
+    order: if the keys differ by d, block b of one seed is block b ^ d of the
+    other. Check both the keys of the old scheme (seed * 0x9E3779B1) and the
+    first key k1 of block_seed."""
+
+    num_blocks = 256
+    own = {block_seed(seed, b) for b in range(num_blocks)}
+    for d in range(1, num_blocks):
+        old_partner = (((seed * 0x9E3779B1) & MASK_32) ^ d) * pow(
+            0x9E3779B1, -1, 2**32
+        ) & MASK_32
+        k1_partner = _seed_with_first_key(_first_key(seed) ^ d)
+        for partner in (old_partner, k1_partner):
+            assert partner != seed
+            other = {block_seed(partner, b) for b in range(num_blocks)}
+            assert not own & other
 
 
 @pytest.mark.parametrize(
